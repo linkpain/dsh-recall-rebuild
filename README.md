@@ -469,7 +469,7 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(273 条运行时断言)
+npm test                  # build + scripts/verify.mjs(286 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
 npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
@@ -477,7 +477,16 @@ npm run test:all          # 全部串跑(CI 跑的就是这套)
 npm pack --dry-run        # 检查发布包内容
 ```
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**111 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传),`node scripts/verify-sources.mjs`(**22 条**,适配层)。
+单独的识海验证:`node scripts/verify-sea.mjs`(**114 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**38 条**,适配层)。
+
+两个联调用的辅助脚本(不随包发布):
+
+```bash
+node scripts/serve-sea-demo.mjs 8791 1200   # 起一个裸 http 服务,把识海面板挂在合成数据上(端口、节点数可调)
+node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 DSH 插件副本,改完不用重装就能在面板里看到
+```
+
+`serve-sea-demo.mjs` 用来在浏览器里单独调面板(不用开整个 GUI);`sync-plugin.mjs` 解决的是「源码改了但面板没变」——DSH 从 `<profile>/node_modules/dsh-recall-rebuild` 加载插件,不同步的话读的还是旧副本。目标目录取 `DSH_PLUGIN_DIR` 或第一个参数,缺省是 Windows 桌面 profile;它连 `package.json` 一起同步,否则副本版本号会一直停在旧版。
 
 `scripts/verify.mjs` 覆盖:导出与 Config 默认值、`sanitizeFts`、FTS 命中与 LIKE 兜底、palace(Markdown)与 dsh-memory(JSON)适配器、命名空间隔离、可观测日志、巩固层聚类/遗忘与唤醒、改口覆盖(supersede)与注入判定、联想边半衰期衰减与两跳扩散、重复观察强化与置信度动态化、命令解析、时效衰减、RRF 融合与排序、跨轮去重、字符 n-gram 语义通道与精排、召回查询剔除自身注入(P0 回归)、通用源重读与日志保留、通用源多通道召回、打分长度归一化、未知源显式标注与 `sources` 子命令。它 import 的是 `dist/`,所以必须先 build。
 

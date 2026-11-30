@@ -74,7 +74,9 @@ const store = {
 let handler;
 mountSeaWeb(
   { inject: (deps, cb) => cb({ webServer: { register: (r) => { handler = r.handler; return () => {}; } }, webStartup: { trustedHosts: [] }, effect: (fn) => fn() }) },
-  () => store,
+  // getStores() 要同时给两路数据源:巩固层(metaInfo/list/linkGraph)与记忆库(list)。
+  // 联调样本只有一份,两边都给同一个对象即可。
+  () => ({ consolidated: store, memory: store }),
   { enabled: true, maxNodes: 2000, logger: { debug() {}, info: console.log, warn: console.warn } },
 );
 
