@@ -21,7 +21,8 @@
       #     maxOutputChars: 600      #   重建片段输出字符上限
       #     temperature: 0.7
       #     maxTokens: 1024
-      #     timeoutMs: 8000          #   重建总超时（超时跳过本轮，绝不阻塞对话）
+      #     timeoutMs: 2800          #   重建总超时（超时跳过本轮，绝不阻塞对话）
+      #     prefetch: true           #   下一轮预取：后台算好、下一轮注入，pre-step 不等 LLM（代价：记忆滞后一轮）
       #   inject:
       #     strategy: replace        #   replace = 替换其它插件（prime-memory）的原文注入；append = 追加
       #     maxChars: 1200           #   注入单条字符上限

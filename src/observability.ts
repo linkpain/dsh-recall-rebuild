@@ -25,6 +25,8 @@ export interface RebuildLogEntry {
   rebuiltChars: number;
   injection: 'replaced' | 'appended' | 'none';
   latencyMs: number;
+  /** 重建结果来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建。 */
+  rebuiltFrom?: 'prefetch' | 'inline';
   error?: string;        // 重建失败/跳过原因
 }
 
@@ -100,6 +102,7 @@ export class RebuildLogger {
     rebuilt: string;
     injection: 'replaced' | 'appended' | 'none';
     latencyMs: number;
+    rebuiltFrom?: 'prefetch' | 'inline';
     error?: string;
     fragments?: string[];
   }): void {
@@ -129,6 +132,7 @@ export class RebuildLogger {
       rebuiltChars: partial.rebuilt.length,
       injection: partial.injection,
       latencyMs: partial.latencyMs,
+      ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
       ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
     };
     try {

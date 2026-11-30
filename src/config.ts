@@ -25,6 +25,11 @@ export interface RebuildOptions {
   maxTokens: number;
   /** 重建总超时(ms);超时跳过本轮,绝不阻塞对话。 */
   timeoutMs: number;
+  /**
+   * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
+   * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
+   */
+  prefetch: boolean;
 }
 
 /** 注入策略与预算。 */
@@ -230,7 +235,8 @@ export const recallRebuildSchema = Schema.object({
     maxOutputChars: Schema.number().min(40).max(4000).default(600),
     temperature: Schema.number().min(0).max(1.5).default(0.7),
     maxTokens: Schema.number().min(64).max(4096).default(1024),
-    timeoutMs: Schema.number().min(500).max(30000).default(8000),
+    timeoutMs: Schema.number().min(500).max(30000).default(2800),
+    prefetch: Schema.boolean().default(true),
   }).default({}),
   inject: Schema.object({
     strategy: Schema.union(['replace', 'append']).default('replace'),

@@ -926,7 +926,9 @@ async function runPreStep(listener, messages, nextDecision) {
 }
 
 const { ctx: rctx, listeners: rls } = fakeRecallCtx();
-rc.registerRecallRebuild(rctx, fakeStore, plugin.Config({}), {
+// 这一段锁的是「注入位置」本身,与重建时机无关 —— 固定用阻塞式重建(prefetch:false),
+// 这样每次 pre-step 都能同步拿到重建结果,断言才好写。预取路径在 [2m] 单独验。
+rc.registerRecallRebuild(rctx, fakeStore, plugin.Config({ rebuild: { prefetch: false } }), {
   debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
 });
 const preStep = rls.find((l) => l.event === 'agent/pre-step');
@@ -985,6 +987,85 @@ check('inject:同 step 重试原位替换自家注入',
 check('inject:原位替换不改动其余消息',
   res4.messages[1] === turn4Base[1]);
 rc.resetRecentInjection();
+
+// ── 2m. 下一轮预取:pre-step 不再等 LLM ─────────────────────
+// 背景:实测重建 p50 6.9s、15/43 顶到 8s 超时,而它原本在 pre-step 里同步 await,
+// 用户每轮先干等 7 秒才看到模型开口。改成「本轮注入上一轮算好的结果 + 后台为下一轮
+// 预取」后,pre-step 必须做到**不等 LLM**;代价是首轮没有可用回忆(记忆滞后一轮)。
+console.log('[2m] 下一轮预取(重建移出关键路径)');
+function slowRecallCtx(delayMs = 200) {
+  const listeners = [];
+  const state = { calls: 0 };
+  const ctx = {
+    on: (event, fn, opts) => { listeners.push({ event, fn, opts }); return fn; },
+    get: (k) => (k === 'agentDefaultModel'
+      ? { currentSelection: () => ({ provider: 'p', model: 'm' }) }
+      : undefined),
+    llm: {
+      stream: async function* () {
+        state.calls += 1;
+        await new Promise((r) => setTimeout(r, delayMs));
+        yield { type: 'text-delta', text: '你上次也提过冰美式咖啡。' };
+      },
+    },
+  };
+  return { ctx, listeners, state };
+}
+
+const pf = slowRecallCtx(200);
+const pfLogs = [];
+rc.resetRecallPrefetch();
+rc.registerRecallRebuild(pf.ctx, fakeStore, plugin.Config({}), {
+  debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
+}, undefined, { log: (e) => pfLogs.push(e) });
+const pfListener = pf.listeners.find((l) => l.event === 'agent/pre-step').fn;
+
+// 第一轮:没有缓存 → 立刻返回(不注入),同时后台排入一次重建
+const pfTurn1 = [mkMsg('user', '我下午想喝点冰的咖啡')];
+const pfT0 = Date.now();
+const pfRes1 = await runPreStep(pfListener, pfTurn1, { kind: 'enter', messages: pfTurn1 });
+const pfElapsed1 = Date.now() - pfT0;
+check('prefetch:首轮无缓存时不阻塞(不等 LLM)', pfElapsed1 < 150, `${pfElapsed1}ms`);
+check('prefetch:首轮无缓存时不注入', pfRes1.messages.length === pfTurn1.length);
+check('prefetch:首轮跳过原因写进日志',
+  pfLogs.length === 1 && /预取未命中/.test(pfLogs[0].error ?? ''), JSON.stringify(pfLogs[0] ?? null));
+check('prefetch:后台确实发起了重建', pf.state.calls === 1, String(pf.state.calls));
+
+await rc.flushRecallPrefetch();
+
+// 第二轮:同一批候选记忆 → 命中上一轮预取,0 等待注入
+const pfTurn2 = [mkMsg('user', '今天也一样,来一杯')];
+const pfCallsBefore = pf.state.calls;
+const pfT1 = Date.now();
+const pfRes2 = await runPreStep(pfListener, pfTurn2, { kind: 'enter', messages: pfTurn2 });
+const pfElapsed2 = Date.now() - pfT1;
+check('prefetch:命中预取时注入不阻塞', pfElapsed2 < 150, `${pfElapsed2}ms`);
+check('prefetch:命中预取时注入落在末尾',
+  pfRes2.messages.length === pfTurn2.length + 1
+  && rc.isOurInjection(pfRes2.messages[pfRes2.messages.length - 1]));
+check('prefetch:命中预取不再同步调用 LLM', pf.state.calls === pfCallsBefore, String(pf.state.calls));
+const pfHitLog = pfLogs.find((e) => e.rebuiltFrom === 'prefetch');
+check('prefetch:日志标注重建来源 = prefetch', Boolean(pfHitLog), JSON.stringify(pfLogs.map((e) => e.rebuiltFrom ?? null)));
+check('prefetch:预取命中的耗时是毫秒级', Boolean(pfHitLog) && pfHitLog.latencyMs < 150, String(pfHitLog?.latencyMs));
+await rc.flushRecallPrefetch();
+check('prefetch:缓存键按记忆 id 集合去重',
+  rc.prefetchKey(fakeStore.search('x', 5), null) === rc.prefetchKey(fakeStore.search('y', 5), null));
+check('prefetch:不同用户不共用缓存',
+  rc.prefetchKey(fakeStore.search('x', 5), null) !== rc.prefetchKey(fakeStore.search('x', 5), 'u1'));
+
+// 阻塞式重建仍然可用(prefetch=false):当轮就能拿到结果,日志标注 inline
+const inl = slowRecallCtx(5);
+const inlLogs = [];
+rc.registerRecallRebuild(inl.ctx, fakeStore, plugin.Config({ rebuild: { prefetch: false } }), {
+  debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
+}, undefined, { log: (e) => inlLogs.push(e) });
+const inlListener = inl.listeners.find((l) => l.event === 'agent/pre-step').fn;
+const inlTurn = [mkMsg('user', '来杯咖啡')];
+const inlRes = await runPreStep(inlListener, inlTurn, { kind: 'enter', messages: inlTurn });
+check('prefetch:prefetch=false 时当轮就注入', inlRes.messages.length === inlTurn.length + 1);
+check('prefetch:prefetch=false 日志标注 inline',
+  inlLogs.some((e) => e.rebuiltFrom === 'inline'), JSON.stringify(inlLogs.map((e) => e.rebuiltFrom ?? null)));
+rc.resetRecallPrefetch();
 
 // ── 3. 重建引擎纯逻辑(不实际调用 LLM) ───────────────────────
 console.log('[3] rebuild 碎片组装预算');

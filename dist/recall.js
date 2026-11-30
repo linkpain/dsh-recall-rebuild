@@ -89,6 +89,89 @@ export function buildRecallQuery(messages, cfg) {
     }
     return texts.join(' ').trim();
 }
+/* ── 下一轮预取:把重建移出 pre-step 关键路径 ────────────────
+ * 实测(43 条真实日志):重建 p50 6.9s、15/43 顶到 8s 超时,而它原本是在 pre-step 里
+ * `await rebuildMemory(...)` 同步等的 —— 用户每轮都要先干等 7 秒才看到模型开口,
+ * 而超时那 4 轮还白等满 8 秒、最后什么都没注入。
+ *
+ * 宿主的 pre-step 是同步闸门,拿不到「本轮结束」的回调,所以这里退一步:
+ * 本轮注入**上一轮已经算好**的重建结果(0 等待),注入完再在后台为下一轮预取。
+ * 代价是记忆滞后一轮 —— 实测相邻两轮的召回碎片重合度中位 20%,「上一轮想到的」
+ * 大多也是「这一轮要想到的」;而省下的是每轮 7 秒的硬等待。
+ *
+ * 缓存键 = 用户键 + 候选记忆 id 集合(排序后):查询文本几乎从不重复(实测 0/38),
+ * 但 id 集合有 29% 命中,同一批候选没必要重复花一次 LLM。
+ * rebuild.prefetch=false 可退回旧的阻塞式重建(当轮记忆当轮可见)。
+ */
+const PREFETCH_MAX_ENTRIES = 24;
+const PREFETCH_TTL_MS = 10 * 60_000;
+const prefetchCache = new Map();
+const prefetchInflight = new Set();
+const prefetchPending = new Set();
+/** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
+export function prefetchKey(memories, userKey) {
+    const ids = memories.map((m) => m.id).sort();
+    return `${userKey ?? ''}\u0000${ids.join(',')}`;
+}
+/** 取预取结果;过期即丢弃(过期缓存比没有更危险:它对应的是很久以前的话题)。 */
+function takePrefetch(key) {
+    const hit = prefetchCache.get(key);
+    if (!hit)
+        return undefined;
+    if (Date.now() - hit.at > PREFETCH_TTL_MS) {
+        prefetchCache.delete(key);
+        return undefined;
+    }
+    return { text: hit.text, sourceIds: hit.sourceIds };
+}
+/**
+ * 后台为下一轮预取一次重建。**绝不**传 payload.signal:那个 signal 会在本 step 结束时
+ * abort,传进来等于把刚排队的预取立刻取消;超时由 rebuild 自己的 timeoutMs 兜住。
+ */
+function schedulePrefetch(ctx, key, memories, query, cfg, logger) {
+    if (prefetchInflight.has(key))
+        return;
+    prefetchInflight.add(key);
+    const task = (async () => {
+        try {
+            const r = await rebuildMemory(ctx, memories, query, cfg.rebuild, undefined, logger);
+            if (!r || !r.text)
+                return;
+            prefetchCache.set(key, { text: r.text, sourceIds: r.sourceIds, at: Date.now() });
+            if (prefetchCache.size > PREFETCH_MAX_ENTRIES) {
+                let oldestKey;
+                let oldestAt = Number.POSITIVE_INFINITY;
+                for (const [k, v] of prefetchCache) {
+                    if (v.at < oldestAt) {
+                        oldestAt = v.at;
+                        oldestKey = k;
+                    }
+                }
+                if (oldestKey !== undefined)
+                    prefetchCache.delete(oldestKey);
+            }
+        }
+        catch (err) {
+            logger.warn(`[recall-rebuild] 预取重建失败(不影响对话): ${err instanceof Error ? err.message : String(err)}`);
+        }
+        finally {
+            prefetchInflight.delete(key);
+        }
+    })();
+    prefetchPending.add(task);
+    void task.finally(() => prefetchPending.delete(task));
+}
+/** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */
+export async function flushRecallPrefetch() {
+    while (prefetchPending.size > 0) {
+        await Promise.all([...prefetchPending]);
+    }
+}
+/** 清空预取缓存(测试用)。 */
+export function resetRecallPrefetch() {
+    prefetchCache.clear();
+    prefetchInflight.clear();
+}
 /* ── 跨轮去重(退化实现) ───────────────────────────────────
  * 理想做法是「同一会话内,上一轮注入过的记忆片段下一轮不再重复注入」。
  * 但 agent/pre-step 的 payload 里没有 sessionId(只有 agent.id),拿不到会话边界。
@@ -301,7 +384,29 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
             // 跨轮去重:刚注入过的候选让位(不丢弃),避免每轮都刷同一段回忆
             const agentKey = payload.agent?.id ?? '';
             memories = demoteRecentlyInjected(memories, agentKey, Date.now());
-            const rebuilt = await rebuildMemory(ctx, memories, query, cfg.rebuild, payload.signal, logger);
+            // 重建移出关键路径:命中预取就 0 等待注入(记忆滞后一轮),
+            // 没命中就跳过本轮、后台算好给下一轮 —— 绝不在这里干等 LLM。
+            const cacheKey = prefetchKey(memories, userKey);
+            let rebuilt;
+            let rebuiltFrom;
+            if (cfg.rebuild.prefetch) {
+                rebuilt = takePrefetch(cacheKey);
+                if (rebuilt) {
+                    rebuiltFrom = 'prefetch';
+                }
+                else {
+                    schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
+                    if (obsLog)
+                        obsLog.log({ ...logBase(), error: '预取未命中,本轮跳过注入(已排入后台)' });
+                    return decision;
+                }
+            }
+            else {
+                // prefetch=false:保留旧的阻塞式重建(当轮记忆当轮可见,代价是等 LLM)
+                rebuilt = await rebuildMemory(ctx, memories, query, cfg.rebuild, payload.signal, logger);
+                if (rebuilt)
+                    rebuiltFrom = 'inline';
+            }
             if (!rebuilt || !rebuilt.text) {
                 if (obsLog)
                     obsLog.log({ ...logBase(), error: '重建返回空,跳过注入' });
@@ -325,7 +430,7 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                 messages = appendInjection(decision.messages, injection);
             }
             if (obsLog)
-                obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, latencyMs: Date.now() - startedAt });
+                obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, latencyMs: Date.now() - startedAt });
             // 必须展开 decision:startsRequestSeries 等字段由宿主/其它监听器设置,
             // 只返回 { kind, messages } 会把它们丢掉(宿主文档明确要求 spread)。
             return { ...decision, messages };

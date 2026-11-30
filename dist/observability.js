@@ -86,6 +86,7 @@ export class RebuildLogger {
             rebuiltChars: partial.rebuilt.length,
             injection: partial.injection,
             latencyMs: partial.latencyMs,
+            ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
             ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
         };
         try {

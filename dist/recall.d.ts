@@ -67,6 +67,12 @@ export declare function appendInjection(messages: MsgLike[], injection: MsgLike)
  * 于是下一轮又召回同一批,越滚越偏。先剔除注入、再取末尾窗口,顺带让窗口不被注入挤占。
  */
 export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: RecallRebuildConfig): string;
+/** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
+export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null): string;
+/** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */
+export declare function flushRecallPrefetch(): Promise<void>;
+/** 清空预取缓存(测试用)。 */
+export declare function resetRecallPrefetch(): void;
 /** 去重窗口:超过这个时长的注入记录视为过期(记忆本身没变,但场景大概率变了)。 */
 export declare const DEDUPE_TTL_MS: number;
 /** 清空去重状态(仅测试用)。 */

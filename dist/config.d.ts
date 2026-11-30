@@ -24,6 +24,11 @@ export interface RebuildOptions {
     maxTokens: number;
     /** 重建总超时(ms);超时跳过本轮,绝不阻塞对话。 */
     timeoutMs: number;
+    /**
+     * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
+     * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
+     */
+    prefetch: boolean;
 }
 /** 注入策略与预算。 */
 export interface InjectOptions {
@@ -220,6 +225,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        prefetch: Schema<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -229,6 +235,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        prefetch: Schema<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;
@@ -347,6 +354,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        prefetch: Schema<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -356,6 +364,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        prefetch: Schema<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;

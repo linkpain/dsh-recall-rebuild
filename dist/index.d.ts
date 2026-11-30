@@ -17,6 +17,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -26,6 +27,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;
@@ -144,6 +146,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -153,6 +156,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;

@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { effectiveWeight } from './consolidated.js';
-import { buildCharNgramVector, cosineSimilarity } from './store.js';
+import { buildCharNgramVector } from './store.js';
 import { toEpochMs } from './sources/kit.js';
 /** 路由前缀:页面 /recall-rebuild/sea/,数据 /recall-rebuild/sea/data。 */
 export const SEA_ROUTE_PREFIX = '/recall-rebuild';
@@ -97,17 +97,14 @@ export function buildRawSeaGraph(records, opts) {
     const links = [];
     if (threshold > 0 && nodes.length > 1) {
         const vecs = kept.map(({ rec }) => buildCharNgramVector(rec.content + ' ' + rec.type));
-        // 每个节点只留最强 topK 条:206 条记忆两两比较约 2.1 万次余弦(几十毫秒),
-        // 但全连会产出上万条边,画面直接糊死。只留最强既省渲染又更像「联想」。
+        // 每个节点只留最强 topK 条:全连会产出上万条边,画面直接糊死。
+        // 只留最强既省渲染又更像「联想」。
+        // 两两比较是 O(n²),所以走扁平化快路径(见 sparsePairSims):360 条 518ms → 113ms,
+        // 1200 条(sea.maxNodes 默认值)8033ms → 1287ms,边集与逐对 Map 余弦完全一致。
         const best = nodes.map(() => []);
-        for (let i = 0; i < nodes.length; i++) {
-            for (let j = i + 1; j < nodes.length; j++) {
-                const sim = cosineSimilarity(vecs[i], vecs[j]);
-                if (!(sim >= threshold))
-                    continue;
-                best[i].push({ j, sim });
-                best[j].push({ j: i, sim });
-            }
+        for (const { i, j, sim } of sparsePairSims(vecs, threshold)) {
+            best[i].push({ j, sim });
+            best[j].push({ j: i, sim });
         }
         const seen = new Set();
         best.forEach((row, i) => {
@@ -126,6 +123,102 @@ export function buildRawSeaGraph(records, opts) {
         });
     }
     return { nodes, links };
+}
+/**
+ * O(n²) 余弦的扁平化快路径:把每个稀疏向量压成「排序后的键 + 权重」两条数组,
+ * 模长提前算好,配对时用双指针归并求交集 —— 省掉 Map 哈希与迭代器开销。
+ *
+ * 语义与逐对 `cosineSimilarity(Map, Map)` 完全一致(同一批特征、同一套权重、同样的
+ * 判零规则),只产出 `sim >= threshold` 的对,顺序为 (i 升序, j 升序)。
+ */
+function sparsePairSims(vecs, threshold) {
+    const n = vecs.length;
+    const sizes = vecs.map((v) => v.size);
+    // 每个向量在扁平数组里的起点
+    const offsets = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++)
+        offsets[i + 1] = offsets[i] + sizes[i];
+    const total = offsets[n];
+    // 键字典:同一个特征串在所有向量里共用同一个整数 id,才能用双指针归并。
+    // 权重用 Float64Array 而不是 Float32Array:余弦是双精度算的,降精度会让边权
+    // 与逐对 Map 版本差在小数点后第 8 位,verify 的逐条比对就过不了。
+    const dict = new Map();
+    const keys = new Int32Array(total);
+    const vals = new Float64Array(total);
+    const norms = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        const vec = vecs[i];
+        const base = offsets[i];
+        const ids = new Int32Array(vec.size);
+        const ws = new Float64Array(vec.size);
+        let k = 0;
+        let norm = 0;
+        for (const [key, v] of vec) {
+            let id = dict.get(key);
+            if (id === undefined) {
+                id = dict.size;
+                dict.set(key, id);
+            }
+            ids[k] = id;
+            ws[k] = v;
+            k += 1;
+            norm += v * v;
+        }
+        // **必须按 id 升序落盘**:双指针归并的前提是每个向量内部有序,
+        // 而 Map 的迭代顺序是插入顺序,不是 id 顺序。
+        const order = [];
+        for (let t = 0; t < ids.length; t++)
+            order.push(t);
+        order.sort((a, b) => ids[a] - ids[b]);
+        for (let t = 0; t < order.length; t++) {
+            const o = order[t];
+            keys[base + t] = ids[o];
+            vals[base + t] = ws[o];
+        }
+        norms[i] = norm > 0 ? Math.sqrt(norm) : 0;
+    }
+    const out = [];
+    const flatKeys = keys;
+    const flatVals = vals;
+    for (let i = 0; i < n; i++) {
+        const ni = norms[i];
+        if (ni <= 0)
+            continue;
+        const baseI = offsets[i];
+        const endI = offsets[i + 1];
+        for (let j = i + 1; j < n; j++) {
+            const nj = norms[j];
+            if (nj <= 0)
+                continue;
+            const baseJ = offsets[j];
+            const endJ = offsets[j + 1];
+            // 双指针归并(键 id 全局唯一,可以直接比大小)
+            let p = baseI;
+            let q = baseJ;
+            let dot = 0;
+            while (p < endI && q < endJ) {
+                const ka = flatKeys[p];
+                const kb = flatKeys[q];
+                if (ka === kb) {
+                    dot += flatVals[p] * flatVals[q];
+                    p += 1;
+                    q += 1;
+                }
+                else if (ka < kb) {
+                    p += 1;
+                }
+                else {
+                    q += 1;
+                }
+            }
+            if (dot === 0)
+                continue;
+            const sim = dot / (ni * nj);
+            if (sim >= threshold)
+                out.push({ i, j, sim });
+        }
+    }
+    return out;
 }
 /* ───────────────────────── 浏览器信任 fence ───────────────────────── */
 function header(headers, name) {
@@ -343,7 +436,10 @@ function seaPayload(stores, opts, override) {
     if (source === 'raw') {
         const store = stores.memory;
         try {
-            const rows = typeof store.list === 'function' ? store.list(opts.maxNodes > 0 ? opts.maxNodes : undefined) : [];
+            // 这里**不能**把 maxNodes 传给 list():各源的 list(limit) 取的是「最前 N 条」,
+            // 而 buildRawSeaGraph 内部按时间升序再取「最后 N 条」——先截前再截后会变成
+            // 「最老的 N 条里挑最新的」,静默丢掉最新记忆。截断只交给 buildRawSeaGraph 一处。
+            const rows = typeof store.list === 'function' ? store.list() : [];
             const graph = buildRawSeaGraph(rows, {
                 now: Date.now(),
                 maxNodes: opts.maxNodes,

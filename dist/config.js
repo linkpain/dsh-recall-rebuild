@@ -20,7 +20,8 @@ export const recallRebuildSchema = Schema.object({
         maxOutputChars: Schema.number().min(40).max(4000).default(600),
         temperature: Schema.number().min(0).max(1.5).default(0.7),
         maxTokens: Schema.number().min(64).max(4096).default(1024),
-        timeoutMs: Schema.number().min(500).max(30000).default(8000),
+        timeoutMs: Schema.number().min(500).max(30000).default(2800),
+        prefetch: Schema.boolean().default(true),
     }).default({}),
     inject: Schema.object({
         strategy: Schema.union(['replace', 'append']).default('replace'),

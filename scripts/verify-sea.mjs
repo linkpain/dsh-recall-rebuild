@@ -18,9 +18,68 @@ function check(label, cond, extra = '') {
 }
 
 const web = await import(`${distUrl}web.js`);
-const { buildSeaGraph, isTrustedWebRequest, resolveUiFile, SEA_ROUTE_PREFIX } = web;
+const { buildSeaGraph, buildRawSeaGraph, isTrustedWebRequest, resolveUiFile, SEA_ROUTE_PREFIX } = web;
 
 console.log('\n[1] buildSeaGraph');
+// 原始层连线是 O(n²),生产走扁平化快路径(sparsePairSims)。这里用一批真实形态的短文本
+// 把「快路径」和「逐对 Map 余弦」的边集逐条比对:提速不许改变结果。
+{
+  const storeMod = await import(`${distUrl}store.js`);
+  const texts = [
+    '用户喜欢喝冰美式咖啡,常去公司楼下的星巴克',
+    '用户常喝冰美式,下午会去楼下买咖啡',
+    '周末去爬山,走了十二公里',
+    '周末爬山走了十二公里,腿很酸',
+    '项目用 node 22 和 typescript 构建',
+    '项目构建用 typescript 与 node22',
+    '完全不相干的一条:今天要交房租',
+    '今天交房租,顺便买了点水果',
+    '记忆识海的渲染器用 canvas 2d',
+    '识海渲染器基于 canvas 绘制',
+  ];
+  const recs = texts.map((t, i) => ({
+    id: `s${i}`, content: t, type: 'note', sceneName: '', family: '', priority: 0,
+    timestampStr: `2026-11-${String(10 + i).padStart(2, '0')}`,
+  }));
+  const fast = buildRawSeaGraph(recs, { now: Date.now(), maxNodes: 0, linkThreshold: 0.12 });
+  // 参考实现:与改造前逐对 cosineSimilarity(Map, Map) 的写法一致
+  const vecs = recs.map((r) => storeMod.buildCharNgramVector(r.content + ' ' + r.type));
+  const best = recs.map(() => []);
+  for (let i = 0; i < recs.length; i++) {
+    for (let j = i + 1; j < recs.length; j++) {
+      const sim = storeMod.cosineSimilarity(vecs[i], vecs[j]);
+      if (!(sim >= 0.12)) continue;
+      best[i].push({ j, sim });
+      best[j].push({ j: i, sim });
+    }
+  }
+  const ref = new Set();
+  best.forEach((row, i) => {
+    row.sort((a, b) => b.sim - a.sim);
+    for (const { j } of row.slice(0, 3)) {
+      const [a, b] = i < j ? [recs[i].id, recs[j].id] : [recs[j].id, recs[i].id];
+      ref.add(`${a}|${b}`);
+    }
+  });
+  const got = new Set(fast.links.map((l) => [l.source, l.target].sort().join('|')));
+  check('原始层快路径边集与逐对余弦完全一致',
+    got.size === ref.size && [...ref].every((k) => got.has(k)),
+    `fast=${got.size} ref=${ref.size}`);
+  const byKey = new Map(fast.links.map((l) => [[l.source, l.target].sort().join('|'), l.weight]));
+  let weightOk = true;
+  best.forEach((row, i) => {
+    row.sort((a, b) => b.sim - a.sim);
+    for (const { j, sim } of row.slice(0, 3)) {
+      const key = [recs[i].id, recs[j].id].sort().join('|');
+      if (!byKey.has(key)) { weightOk = false; return; }
+      const want = Math.max(0.15, Math.min(1, sim * 2.5));
+      if (Math.abs(byKey.get(key) - want) > 1e-9) weightOk = false;
+    }
+  });
+  check('原始层快路径边权与逐对余弦一致', weightOk);
+  check('原始层快路径无自环', fast.links.every((l) => l.source !== l.target));
+}
+
 const mem = (id, createdAt, type = 'stable-fact', status = 'active') => ({
   id, userKey: null, type, content: `记忆 ${id}`, sourceIds: [], confidence: 0.7,
   status, createdAt, updatedAt: createdAt, touchCount: 0,
