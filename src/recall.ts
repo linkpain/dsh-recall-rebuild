@@ -470,7 +470,12 @@ function mergeConsolidated(
       confidenceThreshold: cfg.consolidate.confidenceThreshold,
       dormantDays: cfg.consolidate.dormantDays,
     };
-    const extra: MemoryRecord[] = [];
+    // 本轮命中的巩固条目:配额上限定死「最多占多少个候选槽位」,
+    // 免得 300+ 条高置信通用条目把真正切题的底层碎片整体挤出窗口。
+    const picked: { rec: MemoryRecord; best: number }[] = [];
+    // 联想扩散的产物单独收集:它靠「与命中条目强共现」进来,不像直取那样有相关性证据,
+    // 所以既要单独配额,也要排在直取条目之后参与竞争。
+    const diffused: { rec: MemoryRecord; hop: number; score: number }[] = [];
     // 本轮命中的巩固条目 id:收集起来一次性落盘(见 ConsolidatedStore.touchMany)
     const touched: string[] = [];
     // 休眠条目的复活线索:与当前召回碎片足够相似 = 它「又被提起了」。
@@ -485,28 +490,45 @@ function mergeConsolidated(
       if (m.userKey !== null && m.userKey !== userKey) continue; // 归属他人(当前用户存在时)
       if (cfg.user.isolation === 'strict' && m.userKey === null && userKey !== null) continue;
       // 状态判定集中在 decideInjection:superseded 永不注入也永不唤醒,
-      // dormant 要靠「又被提起」的证据复活,active 直接进。
+      // dormant 要靠「又被提起」的证据复活,active 也要过相关性闸门才进。
       const decision = decideInjection(
         m,
         evidence,
-        { reviveSimilarity: cfg.consolidate.reviveSimilarity, maxInject: REVIVE_MAX_INJECT },
+        {
+          reviveSimilarity: cfg.consolidate.reviveSimilarity,
+          maxInject: REVIVE_MAX_INJECT,
+          activeMinSimilarity: cfg.consolidate.activeMinSimilarity,
+        },
         revivedIds.length,
       );
-      if (decision.reason === 'superseded' || decision.reason === 'dormant') continue;
+      if (
+        decision.reason === 'superseded' ||
+        decision.reason === 'dormant' ||
+        decision.reason === 'irrelevant'
+      ) {
+        continue;
+      }
       if (decision.revived) revivedIds.push(m.id);
       // touch 只对「本轮真的被用上」的条目:它会抬 confidence 并刷新 lastRecalledAt,
       // 对沉睡条目就等于唤醒 —— 所以绝不能无差别 touch 整份列表。
+      // 「被用上」= 注入了,或被唤醒(revived 但受 maxInject 限流没进的那几条也醒了)。
+      if (!decision.inject && !decision.revived) continue;
       touched.push(m.id);
       if (!decision.inject) continue;
-      extra.push({
+      // priority 跟着相关性走,不再恒为 10:恒 10 会让「用户喜欢喝咖啡」这类
+      // 与当前话题无关的条目永远排在最前,而真正切题的碎片 priority 是 0。
+      // 6..10 的区间(而非恒 10)让「强相关 > 弱相关」在排序里真的能区分出来:
+      // 过门槛(0.2)的条目就已经值得进窗,但不能与 0.9 的平起平坐。
+      const rec: MemoryRecord = {
         id: m.id,
         content: m.content,
         type: m.type,
         sceneName: '巩固记忆',
         family: '',
-        priority: 10, // 高置信稳定记忆优先于细节碎片
+        priority: 6 + Math.round(Math.min(1, decision.best) * 4),
         timestampStr: new Date(m.updatedAt).toISOString().slice(0, 10),
-      });
+      };
+      picked.push({ rec, best: decision.best });
       // 联想扩散:一跳(强共现)最多 2 条,二跳(强链的强链)最多 1 条。
       // 边权带半衰期衰减,陈旧联想不会长期霸占扩散名额。
       const linked = consolidated.diffuse(m.id, DIFFUSE_OPTS, now);
@@ -514,14 +536,18 @@ function mergeConsolidated(
         const lm = consolidated.get(l.id);
         // 联想只带 active:被取代的旧事实不能借「联想」还魂
         if (!lm || lm.status !== 'active') continue;
-        extra.push({
-          id: lm.id,
-          content: lm.content,
-          type: lm.type,
-          sceneName: l.hop === 1 ? `联想:${l.score.toFixed(1)}` : `二跳联想:${l.score.toFixed(1)}`,
-          family: '',
-          priority: l.hop === 1 ? 6 : 4,
-          timestampStr: new Date(lm.updatedAt).toISOString().slice(0, 10),
+        diffused.push({
+          rec: {
+            id: lm.id,
+            content: lm.content,
+            type: lm.type,
+            sceneName: l.hop === 1 ? `联想:${l.score.toFixed(1)}` : `二跳联想:${l.score.toFixed(1)}`,
+            family: '',
+            priority: l.hop === 1 ? 5 : 3,
+            timestampStr: new Date(lm.updatedAt).toISOString().slice(0, 10),
+          },
+          hop: l.hop,
+          score: l.score,
         });
       }
     }
@@ -532,9 +558,51 @@ function mergeConsolidated(
     }
     // 排序分 = 基础优先级 × 时效衰减系数(老记忆最多损失一半分,永不沉底)
     const score = (m: MemoryRecord): number => m.priority * decayFactor(m.timestampStr, now);
-    return [...memories, ...extra]
-      .sort((a, b) => score(b) - score(a))
-      .slice(0, cfg.rebuild.maxResults * 2);
+    // 配额,而不是「全局排序取前 N」:
+    // 巩固直取的 priority 是 6..10,整体高于底层碎片(0),纯全局排序的结果就是
+    // 「巩固条目全进、底层碎片全出」—— 正是旧实现的问题(实测 79 轮引用巩固条目
+    // 524 次 vs 底层碎片 146 次)。这里给三类候选各自分配槽位:
+    // 底层碎片保底一半、巩固直取最多四成、联想最多一成半。
+    // 各项都按 Math.min 与实际候选数取小,候选不足时不会人为留空。
+    const maxSlots = cfg.rebuild.maxResults * 2;
+    const baseCap = Math.min(memories.length, Math.ceil(maxSlots * 0.5));
+    let consolCap = Math.min(picked.length, Math.floor(maxSlots * 0.4));
+    let diffusedCap = Math.min(diffused.length, Math.max(1, Math.floor(maxSlots * 0.15)));
+    const byScoreDesc = (a: MemoryRecord, b: MemoryRecord): number => score(b) - score(a);
+    const out: MemoryRecord[] = memories.slice().sort(byScoreDesc).slice(0, baseCap);
+    const chosen = new Set(out.map((m) => m.id));
+    // 巩固直取:按相关性(best)降序占位 —— 最切题的先进,而不是「谁老谁先进」
+    const rankConsol = picked
+      .slice()
+      .sort((a, b) => b.best - a.best || score(b.rec) - score(a.rec));
+    for (const c of rankConsol) {
+      if (out.length >= maxSlots || consolCap <= 0) break;
+      if (chosen.has(c.rec.id)) continue;
+      out.push(c.rec);
+      chosen.add(c.rec.id);
+      consolCap -= 1;
+    }
+    // 联想:一跳优先、同跳按边权,被上面取走的不重复放
+    const rankDiff = diffused
+      .slice()
+      .sort((a, b) => a.hop - b.hop || b.score - a.score);
+    for (const d of rankDiff) {
+      if (out.length >= maxSlots || diffusedCap <= 0) break;
+      if (chosen.has(d.rec.id)) continue;
+      out.push(d.rec);
+      chosen.add(d.rec.id);
+      diffusedCap -= 1;
+    }
+    // 仍有空位(巩固/联想候选都不足)时,把剩下的底层碎片按分补进来
+    if (out.length < maxSlots) {
+      for (const m of memories.slice().sort(byScoreDesc)) {
+        if (out.length >= maxSlots) break;
+        if (chosen.has(m.id)) continue;
+        out.push(m);
+        chosen.add(m.id);
+      }
+    }
+    return out.sort(byScoreDesc);
   } catch (err) {
     logger.warn(
       `[recall-rebuild] 巩固层召回失败(仅用底层碎片): ${err instanceof Error ? err.message : String(err)}`,
@@ -626,12 +694,13 @@ export function registerRecallRebuild(
         // 三档取数,越往后代价越高:
         //   1) 精确命中预取 → 0 等待(记忆滞后一轮);
         //   2) 近似命中(同一批候选的重叠度 ≥30%)→ 同样 0 等待,同时为精确键排后台预取;
-        //   3) 都没有 → 按 prefetchFallback 决定「当轮阻塞重建一次」还是「空一轮」。
+        //   3) 都没有 → 按 prefetchFallback 决定「当轮阻塞重建一次(限 prefetchFallbackTimeoutMs)」
+        //      还是「空一轮」;重建失败/太短则退到 4)原文碎片注入。
         // 旧实现只有 1) 和「直接放弃」两档,于是一次 miss 就等于这一轮彻底没有记忆 ——
         // 线上实测注入率因此从 93% 掉到 15%。
         const cacheKey = prefetchKey(memories, userKey);
         let rebuilt: RebuildResult | undefined;
-        let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | undefined;
+        let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | 'fallback' | undefined;
         if (!cfg.rebuild.enabled) {
           // 重建被关掉 ≠ 插件静默:检索/巩固照旧,只把「生成式回忆」降级为「原文回忆」。
           const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
@@ -657,12 +726,24 @@ export function registerRecallRebuild(
               // 近似命中只是过渡:顺手为精确键排一次后台重建,下一轮就能落到第一档。
               schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
             } else if (cfg.rebuild.prefetchFallback) {
-              // 兜底:当轮阻塞重建(最多等 timeoutMs)。命中后立刻记进预取缓存,
-              // 下一轮同一批候选就能 0 等待 —— 不会连续两轮都等。
-              rebuilt = await rebuildMemory(ctx, memories, query, cfg.rebuild, payload.signal, logger);
+              // 兜底:当轮阻塞重建,但有**独立的时间预算**。
+              // timeoutMs(默认 8s)是「一次重建最多花多久」,不设等于把最坏等待直接甩给
+              // 用户(实测注入轮 p50 5.2s,每轮都这样)。这里用更短的预算换确定性:
+              // 超预算后仍有两条退路 —— 超时抢救的半截正文、原文碎片注入 ——
+              // 所以「等得少」不会变成「这一轮没有记忆」。
+              const budgetMs =
+                cfg.rebuild.prefetchFallbackTimeoutMs > 0
+                  ? Math.min(cfg.rebuild.prefetchFallbackTimeoutMs, cfg.rebuild.timeoutMs)
+                  : cfg.rebuild.timeoutMs;
+              const fallbackOpts =
+                budgetMs === cfg.rebuild.timeoutMs ? cfg.rebuild : { ...cfg.rebuild, timeoutMs: budgetMs };
+              rebuilt = await rebuildMemory(ctx, memories, query, fallbackOpts, payload.signal, logger);
               if (rebuilt) {
                 rebuiltFrom = 'inline';
-                rememberPrefetch(cacheKey, rebuilt);
+                // 半截结果先拿来用,但**不进缓存**:下一轮值得再给一次完整重建的机会,
+                // 否则一段没说完的记忆会被反复复用,直到它自己的 TTL 过期。
+                if (rebuilt.partial) schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
+                else rememberPrefetch(cacheKey, rebuilt);
               }
             } else {
               schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
@@ -679,8 +760,16 @@ export function registerRecallRebuild(
           if (rebuilt) rebuiltFrom = 'inline';
         }
         if (!rebuilt || !rebuilt.text) {
-          if (obsLog) obsLog.log({ ...logBase(), error: '重建返回空,跳过注入' });
-          return decision;
+          // 降级,而不是放弃:重建失败/超时短于抢救门槛/模型返回空,都不该让这一轮
+          // 彻底没有记忆。检索本身是成功的,碎片是真实存在的,直接按原文注入即可
+          // —— 比一段"没有记忆"的空白轮有价值得多(实测 79 轮里 6 轮落到这里)。
+          const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
+          if (!rawText) {
+            if (obsLog) obsLog.log({ ...logBase(), error: '重建返回空,跳过注入' });
+            return decision;
+          }
+          rebuilt = { text: rawText, sourceIds: memories.map((m) => m.id) };
+          rebuiltFrom = 'fallback';
         }
         const injection = buildInjectionMessage(rebuilt.text, rebuilt.sourceIds, cfg);
         // 记下本轮真正被重建进提示词的记忆,下一轮(同 agent)降权

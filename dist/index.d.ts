@@ -19,6 +19,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -30,6 +31,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;
@@ -88,6 +90,8 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         confidenceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         dormantDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reviveSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        activeMinSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        maxEntries: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         supersedeThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reinforceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -109,6 +113,8 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         confidenceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         dormantDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reviveSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        activeMinSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        maxEntries: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         supersedeThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reinforceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;
@@ -156,6 +162,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -167,6 +174,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;
@@ -225,6 +233,8 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         confidenceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         dormantDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reviveSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        activeMinSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        maxEntries: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         supersedeThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reinforceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -246,6 +256,8 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         confidenceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         dormantDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reviveSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        activeMinSimilarity: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        maxEntries: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         supersedeThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         reinforceThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;

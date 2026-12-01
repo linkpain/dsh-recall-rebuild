@@ -171,12 +171,13 @@ flowchart LR
 | `maxResults` | `5` | 每轮检索条数 |
 | `maxMemoryChars` | `400` | 单条记忆进重建 prompt 的字符上限 |
 | `maxTotalChars` | `2000` | 重建 prompt 记忆总量上限 |
-| `maxOutputChars` | `800` | 重建片段输出上限(旧值 600 时有 32% 的注入正好被截断) |
+| `maxOutputChars` | `800` | 重建片段输出上限。prompt 里的字数要求按它的 90% 生成(`buildRebuildSystem`),不再写死 400 —— 否则模型自己写满 400 就停,调到 800 也用不上 |
 | `temperature` | `0.7` | 重建调用温度 |
 | `maxTokens` | `1024` | 重建调用输出 token 上限 |
 | `timeoutMs` | `8000` | 重建总超时。实测 72 轮阻塞式重建 p50 **6.4s**、p10 4.9s —— 旧的 2800 会让 41/41 次重建**全部**超时,等于注入恒为 0。8s 是「覆盖到 p90 但仍在可接受等待内」的折中 |
 | `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。命中时零等待;未命中时按 `prefetchFallback` 决定是否当轮补做 |
 | `prefetchFallback` | `true` | 预取未命中时是否**当轮阻塞补做一次重建**。`true` = 宁可这一轮多等几秒也要有记忆(`prefetch` 因此不会把注入率打下来);`false` = 未命中就跳过本轮注入,严格零等待 |
+| `prefetchFallbackTimeoutMs` | `3500` | 上一条「补做」**用户愿意等多久**。`timeoutMs` 是「一次重建最多花多久」(8s,防止自掐),两者目的不同。实测未命中轮 p50 要等 5.2s,超预算就提前放弃、降级为原文碎片注入。设 `0` 表示不额外限制(退回旧行为) |
 
 ### 注入 `inject.` / 查询 `query.`
 
@@ -228,6 +229,8 @@ flowchart LR
 | `confidenceThreshold` | `0.4` | 遗忘阈值:置信度低于它且长期未命中 → dormant |
 | `dormantDays` | `30` | 多少天未命中(且低置信)进入 dormant |
 | `reviveSimilarity` | `0.15` | 休眠条目被本轮碎片「重新提起」的相似度门槛 |
+| `activeMinSimilarity` | `0.2` | **active 条目进入本轮的相似度门槛**。旧实现 active 无条件注入 + `priority` 恒 10,339 条稳定条目每轮都会挤掉真实检索结果(实测 79 轮里巩固条目出现 524 次、底层碎片只有 146 次)。0.2 是拿真实碎片回放标定的:平均每轮 7.3 条过线,p90 15;`0` 退回旧行为 |
+| `maxEntries` | `1200` | 巩固层**存储**上限(不只是识海投影)。超限时按 `keepScore` 淘汰最低分,连同其联想边;`0` 关闭。实测曾以 99 条/天增长 |
 | `supersedeThreshold` | `0.6` | 改口覆盖阈值(字符子序列比例) |
 | `reinforceThreshold` | `0.85` | 重复观察强化阈值(几乎一字不差则上调置信度) |
 
@@ -275,10 +278,11 @@ flowchart LR
 | `dsh-memory` | @max-null/dsh-memory | JSON | `$DSH_HOME/storages/memory.json`、`<cwd>/.dsh/storages/memory.json` |
 | `memory-engine` | dsh-memory-engine / @wilshi/dsh-memory-engine | JSON | `$DSH_HOME/memory-engine/memories.json` |
 | `tiers` | dsh-memory-tiers | JSON 分层 | `$DSH_HOME/storages/memory/`(`L1/L2/L3/DL1/DL2/DL3.json`) |
-| `memory-vector` | @restregular/dsh-memory | JSONL | `$DSH_HOME/memory-vector/*.jsonl`(排除 `approvals.jsonl`);同名 `.vec` 边车里的稠密向量一并读取 |
+| `memory-vector` | @restregular/dsh-memory | JSONL | `<storeDir>/{global.jsonl,projects/*.jsonl}`(`storeDir` 默认是**启动目录下的 `.dsh-memory`**,不是 `$DSH_HOME/memory-vector` —— 后者是上游的模型安装根);同名 `.vec` 边车里的稠密向量一并读取 |
+| `gate` | dsh-memory-gate | SQLite | `$DSH_HOME/memory/cbdc.sqlite`,表 `claims`;读通用嗅探,过滤 `superseded`/`tombstoned` |
 | `auto-memory` | dsh-auto-memory | Markdown 单文件 | `$DSH_HOME/memory/_user/`、`$DSH_HOME/memory/--<slug>--/` 下的 `*.md` |
 
-> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:14 个源共用通用读取原语(`sqlite` / `markdown` / `json` / `jsonl`)并直接交给 `makeTextStore`;`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 16 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
+> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:15 个源共用通用读取原语(`sqlite` / `markdown` / `json` / `jsonl`)并直接交给 `makeTextStore`;`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 17 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
 
 > 新增一个源只需在 `src/sources/registry.ts` 里加一条 `SourceSpec`,不必改配置面。用 `/recall-rebuild sources` 可以查看本机探测结果。
 
@@ -311,6 +315,7 @@ flowchart LR
 | `/recall-rebuild now` | 立即触发一次睡眠巩固(绕过最短间隔;pending 为空时提示) |
 | `/recall-rebuild edit <id> <新内容>` | 修正一条记忆的内容;改完即抬置信度并回到 `active`,改口能真的救回一条将遗忘的记忆 |
 | `/recall-rebuild forget <id>` | 主动删除一条记忆及其联想边(显式操作,不写底层库) |
+| `/recall-rebuild normalize` | 按真实证据重算全部记忆的置信度与命中次数(见下方「数据迁移」);自动迁移只在版本落后时跑一次,这是手动兜底 |
 | `/recall-rebuild sources` | 列出 17 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
 | `/recall-rebuild help` | 显示用法 |
 
@@ -422,9 +427,11 @@ flowchart LR
 
 ## Roadmap
 
-- [x] 主流记忆源 adapter(一次覆盖 17 个插件 + 多库融合)—— v0.1.13;
+- [x] 主流记忆源 adapter(一次覆盖 18 个插件 + 多库融合)—— v0.1.13;
 - [x] `dsh-auto-memory` adapter(纯 Markdown 单文件 + frontmatter,墓碑/禁用/过期过滤);
-- [ ] 更小众的记忆源 adapter(`dsh-memory-vault`、`dsh-memory-gate`、`@openviking/dsh-memory-plugin` 等变体);
+- [x] `dsh-memory-gate` adapter(SQLite `memory/cbdc.sqlite`,表 `claims`):列名落在通用嗅探里,零专用解析即可接上,墓碑态 `tombstoned` 会被过滤;
+- [ ] `dsh-memory-vault` adapter(按需):数据在 `storages/dsh_memory.json` 的 `unit.tables.entries`,与 `@max-null/dsh-memory` 共用 `storages` 目录且同叫 `dsh-memory`,盲接有读到别人库的风险,等真在用的人提需求再做;
+- [ ] ~~`@openviking/dsh-memory-plugin`~~:它没有本地库(远端 HTTP + MCP,凭据在 `~/.openviking/ovcli.conf`),与本插件「只读本地文件、零依赖」的定位正面冲突,**明确不做**;装了 `dsh-mnemon-provider-openviking` 的话已经通过 mnemon 源间接覆盖;
 - [x] IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)—— v0.1.3;
 - [x] 重建质量可观测(每轮 JSONL 日志 + stats)—— v0.1.4;
 - [x] 睡眠巩固 / 联想扩散(聚类 → LLM 抽象 → 联想 → 遗忘)—— v0.1.5;
@@ -447,11 +454,12 @@ flowchart LR
 - [x] 3D 参数面板(厚度三档 / 闲置自转 / 透视强度,即时生效并落盘)—— v0.1.22;
 - [x] 修 3D 在真实宿主里首帧抛 `ReferenceError: FISSURE is not defined`(渲染器漏 import,静态检查与 2D 截图都发现不了)+ verify 增加「模块导入完整性」守卫 —— v0.1.23;
 - [x] 识海 17 源配色分组(11 类 → 22 类,按色族区分,图例只显示前 7 类、其余合并)—— v0.1.24;
-- [x] 稠密向量通道(读上游插件自己算好的 `.vec` 边车做邻居扩展;不引入模型、不联网、零依赖);
+- [x] 稠密向量通道(读上游插件自己算好的 `.vec` 边车做邻居扩展;不引入模型、不联网、零依赖)—— v0.1.27 补齐路径与阈值;
 - [x] 性能与延迟(识海原始层连线改扁平稀疏余弦,1200 条 8.0s → 0.24s;重建移出 `agent/pre-step` 改下一轮预取;修原始层「先取最老 N 条再挑最新」的双截断)—— v0.1.25;
 - [x] 修 v0.1.25 的注入率回退:预取未命中时降级为当轮阻塞重建(`rebuild.prefetchFallback`),`timeoutMs` 2800 → 8000(实测 p50 6.4s,2800 让全部重建超时),预取 TTL 10 → 30 分钟 + 相似 id 集合的近似命中(Jaccard ≥ 0.2 / 20 分钟内)—— v0.1.26;
 - [x] 修 `rebuild.enabled=false` 的语义(原实现整段跳过,连巩固与检索都不再发生;现只降级为原文注入)、检索 query 过滤工具输出污染(`[tool/...]`/`[event/...]`/`[dsh-...]` 前缀)—— v0.1.26;
 - [x] 巩固层可信度:命中抬升 0.05 → 0.02(原值让 74% 的记忆顶在 0.95 上限)、同前缀簇合并、跨轮语义补边、容量淘汰按 keepScore 而非纯时间 —— v0.1.26;
+- [x] 修巩固层「垄断回忆」:active 条目加相关性门槛(`consolidate.activeMinSimilarity` 0.2,拿真实碎片回放标定)、`priority` 从恒 10 改为按相似度 6–10、底层碎片 / 巩固直取 / 联想扩散**分池配额**(原先一次全局排序会把检索结果整体挤出);`touch` 挪到「真的用上了」之后(原先每轮无差别 touch 整份列表,`dormant` 在生产环境恒为 0);重建 prompt 的字数要求改为跟随 `maxOutputChars`;重建失败降级为原文碎片注入;阻塞补做独立预算 `prefetchFallbackTimeoutMs` 3500;巩固层存储容量淘汰 `consolidate.maxEntries` —— v0.1.27;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)
@@ -467,8 +475,9 @@ flowchart LR
 9. **改口判定是字面启发式,不是逻辑推理**:靠「字符子序列对齐后差异段的形状」判断——只有「等长单槽替换(≤6 字)」才算改口,整句是另一句的一部分(「用户的妈妈住在杭州」→「用户住在杭州」)、整块换掉(「想换工作」→「已经换到新公司了」)都不算。仍然会错的两处:①措辞差别太大时判不出覆盖,两条并存,用 `list` 找到旧的 `forget` 掉即可;②**槽位是否单值需要语义知识**——「喜欢冰美式」和「喜欢手冲咖啡」可以并存(多值槽位),「住在杭州」和「住在成都」不能(单值槽位),字面相似度给不出这个区别,目前会把前者也判成改口。这是已知边界,如实写进评测脚本的「字面不可判定」一栏。
 10. **非 prime 源与 prime 共用同一套融合方法,但底层通道仍不等价**:v0.1.15 起 `makeTextStore` 补齐了词元 / 单字覆盖 / 字符 n-gram 语义三路召回 + RRF 融合 + 语义精排,`palace` 与 `dsh-memory` 随后也并到同一个出口,同一个 40 条中文评测集上三者 `recall@5` 都是 **70.0%**(旧打分 47.5%),与 prime 持平。但结构差别仍在:prime 有 SQLite FTS5/BM25 与倒排索引,其余源是把条目读进内存后线性打分,语料上万条时检索延迟会随条数线性上升(见局限 7 的重读代价)。评测闸门 `npm run test:eval` 对 prime / 通用源 / palace / dsh-memory 四路分别卡 0.65。
 11. **交互命令依赖宿主命令服务**:支持 `/` 命令的界面(桌面/Web UI)都有;无命令服务的组合(如 headless)下命令静默不注册,插件其余功能不受影响。
-12. **识海是可视化,不是分析工具**:它能让你一眼看出「密不密、偏不偏、哪一片在长」,但**不提供**记忆的增删改、不解释某条边为什么存在、不做聚类质量评估。要动记忆用 `/recall-rebuild` 命令;要判断巩固质量用 `test:consolidate` 的标注集评测。另外面板按 `sea.maxNodes`(默认 1200)截断,**超出时按 `keepScore`(置信度 × 命中次数 × 90 天半衰的新鲜度)淘汰分数最低的**——所以它画的是「最值得记住的 1200 条」,不是全量。
-13. **3D 的立体感是视觉线索,不是真实深度**:点的 z 是按皮层/体积规则生成的造型,不是记忆之间的真实距离;3D 里「离得近」不代表语义相近。亮度与尺寸随深度衰减(dist=5 时透视本身只差约 11%,所以立体感主要靠这两条线索),关掉雾效或把视距拉大后画面会明显变平。
+12. **巩固层的相关性判定是字面相似度**:`activeMinSimilarity`(默认 0.2)用中文 2-gram Jaccard 判断「这条巩固记忆和当前话题有没有关系」。它对长度差敏感 —— 「用户对芒果过敏,吃芒果会起疹子」与「这次去成都吃芒果要注意什么」只有 **0.087**(过不了门槛),与「我吃芒果好像会起疹子」有 0.278(能过)。所以换了说法、或者话题只是间接相关时,该条记忆会被挡下。这是「宁可少注入也别注入跑题内容」的取向,`activeMinSimilarity=0` 可退回旧的无条件注入。
+13. **识海是可视化,不是分析工具**:它能让你一眼看出「密不密、偏不偏、哪一片在长」,但**不提供**记忆的增删改、不解释某条边为什么存在、不做聚类质量评估。要动记忆用 `/recall-rebuild` 命令;要判断巩固质量用 `test:consolidate` 的标注集评测。另外面板按 `sea.maxNodes`(默认 1200)截断,**超出时按 `keepScore`(置信度 × 命中次数 × 90 天半衰的新鲜度)淘汰分数最低的**——所以它画的是「最值得记住的 1200 条」,不是全量。
+14. **3D 的立体感是视觉线索,不是真实深度**:点的 z 是按皮层/体积规则生成的造型,不是记忆之间的真实距离;3D 里「离得近」不代表语义相近。亮度与尺寸随深度衰减(dist=5 时透视本身只差约 11%,所以立体感主要靠这两条线索),关掉雾效或把视距拉大后画面会明显变平。
 
 ## 开发与验证
 
@@ -476,7 +485,7 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(353 条运行时断言)
+npm test                  # build + scripts/verify.mjs(400 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
 npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
@@ -486,7 +495,7 @@ npm pack --dry-run        # 检查发布包内容
 
 > `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**119 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**38 条**,适配层)。
+单独的识海验证:`node scripts/verify-sea.mjs`(**119 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
 
 两个联调用的辅助脚本(不随包发布):
 
@@ -522,7 +531,7 @@ MIT
 
 What it does:
 
-- Opens the existing memory store **read-only**, never writes, never touches the capture pipeline; **16 built-in adapters** cover the popular memory plugins, and `auto` opens **every** detected store and fuses them with RRF instead of picking a single winner;
+- Opens the existing memory store **read-only**, never writes, never touches the capture pipeline; **18 built-in adapters** cover the popular memory plugins, and `auto` opens **every** detected store and fuses them with RRF instead of picking a single winner;
 - Before every model step, retrieves memory fragments and asks the LLM to **reconstruct** them into contextual, emotionally-toned recollection snippets (using only in-fragment facts — no fabrication);
 - **Per-user memory isolation for IM (QQ/WeChat…)**: parses the `<dsh_im_source>` block IM bridge plugins attach, extracts `senderId`/`chatId`, and keeps each user's memories out of other users' recalls via an ownership index kept in its **own** directory. Modes: `auto` / `strict` / `off`; desktop chats with no detectable user are never filtered;
 - Injects via `agent/pre-step` with `source.kind='plugin:recall-rebuild'`, so it is never re-captured by the underlying memory plugin; the injection is always **appended at the tail** of the message batch, so the byte-for-byte prompt prefix of consecutive steps stays intact and prompt caching keeps hitting;

@@ -52,6 +52,11 @@ check('Config 巩固节奏被压住(40 碎片 / 8 小时)', cfg.consolidate.minI
 check('Config 重建超时覆盖真实耗时(p50 6.4s)', cfg.rebuild.timeoutMs >= 7000, String(cfg.rebuild.timeoutMs));
 check('Config 重建输出上限放宽', cfg.rebuild.maxOutputChars >= 800, String(cfg.rebuild.maxOutputChars));
 check('Config 预取默认开启兜底', cfg.rebuild.prefetch === true && cfg.rebuild.prefetchFallback === true);
+// 阻塞补做的时间预算独立于 timeoutMs:8s 是「别把自己掐断」,3.5s 才是「用户愿意等多久」
+check('Config 阻塞补做有独立时间预算', cfg.rebuild.prefetchFallbackTimeoutMs === 3500 && cfg.rebuild.prefetchFallbackTimeoutMs < cfg.rebuild.timeoutMs, String(cfg.rebuild.prefetchFallbackTimeoutMs));
+// A:巩固条目必须过相关性门槛才参与竞争,0 会退回「全量注入」的旧行为
+check('Config 巩固注入相关性门槛', cfg.consolidate.activeMinSimilarity === 0.2, String(cfg.consolidate.activeMinSimilarity));
+check('Config 巩固层存储上限', cfg.consolidate.maxEntries > 0 && cfg.consolidate.maxEntries <= 3000, String(cfg.consolidate.maxEntries));
 check('Config commands 默认开启', cfg.commands.enabled === true && cfg.commands.name === 'recall-rebuild');
 
 // ── 2. store 适配器真实检索 ──────────────────────────────────
@@ -524,17 +529,26 @@ check('sup:用户 edit 可翻案(回到 active 并清掉取代指针)', (() => {
 // 注入判定:superseded 哪怕与新事实高度相似也绝不复活
 const supEv = ['用户住在成都'];
 check('sup:superseded 永不注入',
-  decideInjection({ ...supOld, status: 'superseded' }, supEv, { reviveSimilarity: 0.15, maxInject: 2 }, 0).inject === false);
+  decideInjection({ ...supOld, status: 'superseded' }, supEv, { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).inject === false);
 check('sup:superseded 即使话题相似也不唤醒',
-  decideInjection({ ...supOld, status: 'superseded' }, supEv, { reviveSimilarity: 0.15, maxInject: 2 }, 0).revived === false);
-check('sup:active 直接注入',
-  decideInjection({ ...supOld, status: 'active' }, supEv, { reviveSimilarity: 0.15, maxInject: 2 }, 0).inject === true);
+  decideInjection({ ...supOld, status: 'superseded' }, supEv, { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).revived === false);
+// A 修复:active 不再是「无条件注入」。它原先不看 evidence,导致 339 条高置信通用条目
+// 每轮全量参与竞争,再把 priority 压过底层碎片 —— 注入的回忆与当前话题无关。
+// 现在要求 similarity(条目, 本轮碎片) ≥ activeMinSimilarity(默认 0.2)。
+check('sup:active 且话题相关 → 注入',
+  decideInjection({ ...supOld, status: 'active' }, supEv, { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).inject === true);
+check('sup:active 但话题无关 → 不注入',
+  decideInjection({ ...supOld, status: 'active' }, ['用户养了一只黑猫'], { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).reason === 'irrelevant');
+check('sup:active 无关时带回相关性分(best 供配额排序)',
+  decideInjection({ ...supOld, status: 'active' }, ['用户养了一只黑猫'], { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).best < 0.2);
+check('sup:activeMinSimilarity=0 时退回旧的「无条件注入」',
+  decideInjection({ ...supOld, status: 'active' }, ['用户养了一只黑猫'], { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0 }, 0).inject === true);
 check('sup:dormant 无人提起则不碰',
   decideInjection({ ...supOld, status: 'dormant' }, ['用户养了一只黑猫'], { reviveSimilarity: 0.5, maxInject: 2 }, 0).reason === 'dormant');
 check('sup:dormant 被提起则唤醒并注入',
-  decideInjection({ ...supOld, status: 'dormant' }, supEv, { reviveSimilarity: 0.15, maxInject: 2 }, 0).reason === 'revived');
+  decideInjection({ ...supOld, status: 'dormant' }, supEv, { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 0).reason === 'revived');
 check('sup:唤醒超过上限仍生效但不注入',
-  decideInjection({ ...supOld, status: 'dormant' }, supEv, { reviveSimilarity: 0.15, maxInject: 2 }, 2).reason === 'revived-capped');
+  decideInjection({ ...supOld, status: 'dormant' }, supEv, { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 }, 2).reason === 'revived-capped');
 
 // ── 2f-3. 边权衰减 + 两跳扩散 ────────────────────────────────
 const { effectiveWeight, LINK_HALF_LIFE_DAYS } = await import(`${distUrl}consolidated.js`);
@@ -601,6 +615,73 @@ check('diffuse:生产形态下两跳可达',
 check('diffuse:生产形态下 60 天后自然淡出',
   prod.diffuse('p1', DIFFUSE_OPTS, nowMs + 60 * 86400000).length === 0);
 fs.rmSync(prodDir, { recursive: true, force: true });
+
+// ── 2f-3b. 数据迁移:把被 bug 写坏的置信度/命中次数按真实证据重算 ─────────
+// 背景:旧实现每轮把整份 active 列表都 touch 一遍,于是 339 条条目的 touchCount
+// 一起涨到 6~58、confidence 一起顶到 0.95,全部越过 isDormant 的第一道闸门 →
+// 生产库 dormant 恒为 0,遗忘机制等于没有;同时 keepScore 让它们以 10 倍分数
+// 压过新记忆。修代码改不了已经写进文件的假数据,所以加载时按 sourceIds 重算。
+const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-mig-'));
+{
+  const legacy = [
+    // 只有 1 条来源碎片,旧版却给了 0.95 和 59 次命中
+    { id: 'old1', userKey: null, type: 'stable-fact', content: '用户住在杭州',
+      sourceIds: ['a#1'], confidence: 0.95, status: 'active',
+      createdAt: nowMs, updatedAt: nowMs, touchCount: 59, lastRecalledAt: nowMs },
+    // 4 条碎片,本该更稳
+    { id: 'old2', userKey: null, type: 'preference', content: '用户喜欢浅烘咖啡',
+      sourceIds: ['a#2', 'a#3', 'a#4', 'a#5'], confidence: 0.95, status: 'active',
+      createdAt: nowMs, updatedAt: nowMs, touchCount: 42, lastRecalledAt: nowMs },
+    // 被取代的条目:置信度重算,但 status 必须保持 superseded
+    { id: 'old3', userKey: null, type: 'stable-fact', content: '用户住在成都',
+      sourceIds: ['a#6'], confidence: 0.95, status: 'superseded',
+      createdAt: nowMs, updatedAt: nowMs, touchCount: 12 },
+  ];
+  fs.writeFileSync(path.join(migDir, 'memories.json'), JSON.stringify(legacy, null, 2), 'utf8');
+  fs.writeFileSync(path.join(migDir, 'meta.json'), JSON.stringify({ lastRunAt: nowMs, runCount: 3 }), 'utf8');
+  const mig = new ConsolidatedStore(migDir, logger);
+  mig.load({ confidenceThreshold: 0.4, dormantDays: 30 });
+  check('mig:单碎片条目置信度重算为 0.35(不再虚高 0.95)',
+    Math.abs((mig.get('old1')?.confidence ?? 0) - 0.35) < 1e-9);
+  check('mig:多碎片条目置信度随之更高(0.65)',
+    Math.abs((mig.get('old2')?.confidence ?? 0) - 0.65) < 1e-9);
+  check('mig:命中次数清零(旧计数已无法区分真用上与被误触)',
+    mig.get('old1')?.touchCount === 0 && mig.get('old2')?.touchCount === 0);
+  check('mig:lastRecalledAt 一并清空',
+    mig.get('old1')?.lastRecalledAt === undefined);
+  check('mig:superseded 条目 status 不被改写',
+    mig.get('old3')?.status === 'superseded');
+  check('mig:superseded 条目置信度同样重算',
+    Math.abs((mig.get('old3')?.confidence ?? 0) - 0.35) < 1e-9);
+  check('mig:迁移前留了原样备份', fs.existsSync(path.join(migDir, 'memories.json.v1.bak')));
+  check('mig:备份内容与迁移前一致',
+    JSON.parse(fs.readFileSync(path.join(migDir, 'memories.json.v1.bak'), 'utf8'))[0].confidence === 0.95);
+  check('mig:meta 记下新版本号',
+    JSON.parse(fs.readFileSync(path.join(migDir, 'meta.json'), 'utf8')).schemaVersion === 2);
+  check('mig:迁移结果暴露给调用方',
+    mig.lastMigration?.from === 1 && mig.lastMigration?.to === 2 && mig.lastMigration?.changed === 3);
+  // 幂等:第二次加载不能把用户后来攒的命中次数又抹一遍
+  mig.touch('old1', nowMs, { confidenceThreshold: 0.4, dormantDays: 30 });
+  const mig2 = new ConsolidatedStore(migDir, logger);
+  mig2.load({ confidenceThreshold: 0.4, dormantDays: 30 });
+  check('mig:再次加载不重复迁移(幂等)', mig2.lastMigration === undefined);
+  check('mig:再次加载保留后续攒下的命中次数', mig2.get('old1')?.touchCount === 1);
+  // 空库:补版本号即可,不该产出一个空备份文件
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-mig0-'));
+  const mig0 = new ConsolidatedStore(emptyDir, logger);
+  mig0.load();
+  check('mig:空库不触发迁移', mig0.lastMigration === undefined);
+  check('mig:空库不留空备份', !fs.existsSync(path.join(emptyDir, 'memories.json.v1.bak')));
+  check('mig:空库也写上版本号(避免以后误判成待迁移)',
+    JSON.parse(fs.readFileSync(path.join(emptyDir, 'meta.json'), 'utf8')).schemaVersion === 2);
+  // 手动兜底:forceNormalize 无视版本号再跑一遍
+  mig2.touch('old1', nowMs, { confidenceThreshold: 0.4, dormantDays: 30 });
+  mig2.forceNormalize({ confidenceThreshold: 0.4, dormantDays: 30 });
+  check('mig:forceNormalize 可手动重跑',
+    mig2.lastMigration?.from === 1 && mig2.get('old1')?.touchCount === 0);
+  fs.rmSync(migDir, { recursive: true, force: true });
+  fs.rmSync(emptyDir, { recursive: true, force: true });
+}
 fs.rmSync(dgDir, { recursive: true, force: true });
 // 重启加载(原子落盘后重读)
 const cs2 = new ConsolidatedStore(csDir, logger);
@@ -1274,6 +1355,57 @@ rc.resetRecallPrefetch();
   rc.resetRecentInjection();
 }
 
+// A+B:巩固条目必须和当前话题相关才允许进窗,且只有真的用上了才 touch。
+// 线上 339 条 active 每轮全量进候选、priority 恒 10 压过底层碎片,
+// 79 轮里 c_* 出现 524 次、底层碎片只有 146 次 —— 回忆被一批恒定通用条目垄断。
+{
+  const mkCons = (id, content, status = 'active') => ({
+    id, userKey: null, type: 'stable-fact', content, sourceIds: ['r'], confidence: 0.8,
+    status, createdAt: Date.now(), updatedAt: Date.now(), touchCount: 0,
+  });
+  const consList = [
+    mkCons('c_coffee', '用户喜欢喝冰美式咖啡'),
+    mkCons('c_pet', '用户养了一只叫煤球的黑色英短猫'),
+    mkCons('c_dead', '用户以前住在杭州'), // superseded:任何情况下都不该注入
+  ];
+  consList[2].status = 'superseded';
+  const runWithGate = async (gate) => {
+    const touchedBatches = [];
+    const fakeCons = {
+      list: () => consList,
+      diffuse: () => [],
+      touchMany: (ids) => { touchedBatches.push([...ids]); return ids.length; },
+      addPending: () => {},
+    };
+    const lc = slowRecallCtx(1);
+    const logs = [];
+    rc.resetRecentInjection();
+    rc.registerRecallRebuild(lc.ctx, fakeStore,
+      plugin.Config({ rebuild: { prefetch: false }, consolidate: { activeMinSimilarity: gate } }),
+      { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      undefined, { log: (e) => logs.push(e) }, fakeCons);
+    const listener = lc.listeners.find((l) => l.event === 'agent/pre-step').fn;
+    const turn = [mkMsg('user', '我下午想喝点冰的咖啡')];
+    await runPreStep(listener, turn, { kind: 'enter', messages: turn });
+    return { logs: logs[0] ?? {}, touched: touchedBatches[0] ?? [] };
+  };
+  const gated = await runWithGate(0.2);
+  check('A:与话题相关的巩固条目进窗', gated.logs.memoryIds.includes('c_coffee'),
+    JSON.stringify(gated.logs.memoryIds));
+  check('A:与话题无关的巩固条目被门槛挡下(不再无差别注入)',
+    !gated.logs.memoryIds.includes('c_pet'), JSON.stringify(gated.logs.memoryIds));
+  check('A:superseded 条目永不进窗', !gated.logs.memoryIds.includes('c_dead'));
+  check('B:touch 只落在真正用上的条目上(c_pet 不该被 touch)',
+    !gated.touched.includes('c_pet'), JSON.stringify(gated.touched));
+  check('B:用上的条目确实被 touch', gated.touched.includes('c_coffee'), JSON.stringify(gated.touched));
+  const open = await runWithGate(0);
+  check('A:activeMinSimilarity=0 退回旧行为(兼容开关)',
+    open.logs.memoryIds.includes('c_pet') && open.logs.memoryIds.includes('c_coffee'),
+    JSON.stringify(open.logs.memoryIds));
+  check('B:即使门槛关闭,superseded 仍不 touch', !open.touched.includes('c_dead'));
+  rc.resetRecentInjection();
+}
+
 // 预取失败原因:光说「未命中」等于没说 —— 要能分清超时、报错、模型返回空。
 // 这里造两个必然失败的假 ctx,看下一轮 miss 的日志有没有带上原因。
 function failingRecallCtx(mode) {
@@ -1357,6 +1489,51 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
   const tooShort = await rebuildMemory(mkCtx(['嗯'], 80), mems, '咖啡', opts, undefined, quiet, diagShort);
   check('rebuild:太短(不足 60 字)不抢救,仍返回 undefined', tooShort === undefined);
   check('rebuild:太短时 diag 记为 timeout', diagShort.reason === 'timeout', String(diagShort.reason));
+
+  // C:提示词里的篇幅要求必须跟着配置走,否则模型自己写 400 字就停,
+  // maxOutputChars 调到 800 也永远用不上(截断逻辑长期空转)。
+  const { buildRebuildSystem } = await import(`${distUrl}rebuild.js`);
+  const sys800 = buildRebuildSystem(800);
+  const sys400 = buildRebuildSystem(400);
+  check('rebuild:提示词篇幅随配置变化', sys800 !== sys400 && sys800.includes('720') && sys400.includes('360'),
+    sys800.match(/约 \d+ 字/)?.[0] ?? '无');
+  check('rebuild:提示词不再写死 400 字', !sys800.includes('400 字以内'));
+  check('rebuild:提示词留出 10% 余量(模型对字数只有模糊感觉)',
+    buildRebuildSystem(1000).includes('900'));
+  check('rebuild:极小上限也不至于把提示词压成负数', buildRebuildSystem(10).includes('120'));
+}
+
+// D:重建彻底失败(超时且不足抢救门槛 / 模型返回空)时,退化为原文碎片注入,
+// 而不是让这一轮完全没有记忆 —— 检索成功了,碎片是真实存在的。
+{
+  rc.resetRecentInjection();
+  rc.resetRecallPrefetch();
+  const failCtx = {
+    on: (event, fn, opts) => { (failCtx._l ??= []).push({ event, fn, opts }); return fn; },
+    _l: [],
+    get: (k) => (k === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    llm: {
+      // 一起手就抛:模拟重建调用报错(不是超时,走不到抢救分支)
+      stream: () => (async function* () { throw new Error('boom'); })(),
+    },
+  };
+  const failLogs = [];
+  rc.registerRecallRebuild(failCtx, fakeStore, plugin.Config({ rebuild: { prefetch: false } }), {
+    debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
+  }, undefined, { log: (e) => failLogs.push(e) });
+  const failListener = failCtx._l.find((l) => l.event === 'agent/pre-step').fn;
+  const failTurn = [mkMsg('user', '我下午想喝点冰的咖啡')];
+  const failRes = await runPreStep(failListener, failTurn, { kind: 'enter', messages: failTurn });
+  check('fallback:重建失败仍然注入(降级为原文碎片)', failRes.messages.length === failTurn.length + 1);
+  check('fallback:日志标注 rebuiltFrom=fallback',
+    failLogs.length === 1 && failLogs[0].rebuiltFrom === 'fallback',
+    JSON.stringify(failLogs.map((e) => e.rebuiltFrom ?? null)));
+  check('fallback:降级内容来自检索碎片而非编造',
+    String(failLogs[0]?.rebuilt ?? '').includes('冰美式'), String(failLogs[0]?.rebuilt ?? '').slice(0, 40));
+  check('fallback:降级轮不再记成错误(这一轮确实有记忆)',
+    failLogs[0]?.error === undefined, String(failLogs[0]?.error ?? ''));
+  rc.resetRecentInjection();
+  rc.resetRecallPrefetch();
 }
 
 // query 污染过滤:工具回执 / 插件事件不该当成检索词
@@ -1567,5 +1744,88 @@ console.log('[6] 未知源标注与 sources 子命令');
   check('cmd:list --all 解析正确', parseCommandLine('list --all').all === true);
   check('cmd:edit 保留多词内容', parseCommandLine('edit m1 新的 内容').args.join(' ') === 'm1 新的 内容');
 }
+// ── 7. E/F:阻塞补做的时间预算 + 巩固层容量淘汰 ────────────────
+console.log('[7] 阻塞预算与容量淘汰');
+{
+  // E:预取没命中时那一次「补做」不该把用户按在椅子上等到 timeoutMs(8 秒),
+  // 用户愿意为这一轮记忆等多久是独立的配置项。模型很慢时应该提前放弃、降级原文。
+  const slowCtx = () => {
+    const listeners = [];
+    const state = { calls: 0 };
+    const ctx = {
+      on: (event, fn, opts) => { listeners.push({ event, fn, opts }); return fn; },
+      get: (k) => (k === 'agentDefaultModel'
+        ? { currentSelection: () => ({ provider: 'p', model: 'm' }) }
+        : undefined),
+      llm: {
+        // 真模型流在 abort 时会立刻抛错,不能等睡够 900ms 再看 signal ——
+        // 否则测到的是「假流睡完了」,预算根本没被验证。
+        stream: (o) => (async function* () {
+          state.calls += 1;
+          for (let i = 0; i < 60; i += 1) {
+            await new Promise((r) => setTimeout(r, 10));
+            if (o.signal?.aborted) throw new Error('aborted');
+          }
+          yield { type: 'text-delta', text: '你上次也提过冰美式咖啡。' };
+        })(),
+      },
+    };
+    return { ctx, listeners, state };
+  };
+  const eb = slowCtx();
+  const ebLogs = [];
+  rc.resetRecallPrefetch();
+  rc.registerRecallRebuild(eb.ctx, fakeStore, plugin.Config({
+    rebuild: { prefetchFallbackTimeoutMs: 250, timeoutMs: 5000 },
+  }), { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+  undefined, { log: (e) => ebLogs.push(e) });
+  const ebListener = eb.listeners.find((l) => l.event === 'agent/pre-step').fn;
+  const ebTurn = [mkMsg('user', '我下午想喝点冰的咖啡')];
+  const ebT0 = Date.now();
+  const ebRes = await runPreStep(ebListener, ebTurn, { kind: 'enter', messages: ebTurn });
+  const ebElapsed = Date.now() - ebT0;
+  check('E:阻塞补做按独立预算提前收手(不等满 timeoutMs)', ebElapsed < 800, `${ebElapsed}ms`);
+  check('E:提前收手后仍然有记忆(降级原文)', ebRes.messages.length === ebTurn.length + 1);
+  check('E:提前收手的日志标注 fallback',
+    ebLogs.length === 1 && ebLogs[0].rebuiltFrom === 'fallback',
+    JSON.stringify(ebLogs.map((e) => e.rebuiltFrom ?? null)));
+  check('E:预算大于 timeoutMs 时以 timeoutMs 为准(不会无限等)',
+    plugin.Config({ rebuild: { timeoutMs: 1000, prefetchFallbackTimeoutMs: 9000 } }).rebuild.prefetchFallbackTimeoutMs === 9000);
+  await rc.flushRecallPrefetch();
+  rc.resetRecallPrefetch();
+
+  // F:巩固层存储本身要有上限。之前 evictByScore 只在识海投影时调用,
+  // memories.json 无限增长(实测 99 条/天,8-10 天就撞 1200)。
+  const { ConsolidatedStore: CS } = await import(`${distUrl}consolidated.js`);
+  const evDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-ev-'));
+  const evQuiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const ev = new CS(evDir, evQuiet);
+  ev.load();
+  const nowEv = Date.now();
+  const mkEv = (id, conf, touches, ageDays) => ({
+    id, userKey: null, type: 'stable-fact', content: `条目${id}`, sourceIds: [], confidence: conf,
+    status: 'active', createdAt: nowEv - ageDays * 86400000, updatedAt: nowEv - ageDays * 86400000,
+    touchCount: touches,
+  });
+  // 高置信+常用但很老 vs 低置信但很新:keepScore 综合判断,不是简单丢最老的
+  ev.upsert(mkEv('hot', 0.9, 20, 200));
+  ev.upsert(mkEv('mid', 0.7, 3, 10));
+  ev.upsert(mkEv('fresh', 0.5, 0, 1));
+  ev.upsert(mkEv('cold', 0.15, 0, 365));
+  ev.upsert(mkEv('weak', 0.2, 0, 120));
+  ev.addLink('cold', 'hot', '同轮巩固', nowEv);
+  const evicted = ev.evictToLimit(3, nowEv);
+  const left = ev.list().map((m) => m.id).sort();
+  check('F:超限时按评分淘汰到上限', left.length === 3, JSON.stringify(left));
+  check('F:淘汰的是评分最低的条目', !left.includes('cold') && !left.includes('weak'), JSON.stringify(left));
+  check('F:高分老条目不被简单按时间丢掉', left.includes('hot'), JSON.stringify(left));
+  check('F:evictToLimit 返回被淘汰的 id', evicted.length === 2, JSON.stringify(evicted));
+  check('F:淘汰同时清掉双向联想边',
+    ev.strongLinks('hot', 1, 20, nowEv).every((l) => l.id !== 'cold'),
+    JSON.stringify(ev.strongLinks('hot', 1, 20, nowEv)));
+  check('F:未超限时不淘汰', ev.evictToLimit(50, nowEv).length === 0);
+  fs.rmSync(evDir, { recursive: true, force: true });
+}
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

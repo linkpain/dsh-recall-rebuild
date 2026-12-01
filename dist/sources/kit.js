@@ -449,7 +449,7 @@ const TIME_KEYS = [
     'recorded_at', 'valid_from', 'ts', 'time', 'timestamp', 'date', 'at',
 ];
 /** 标签字段候选名。 */
-const TAG_KEYS = ['tags', 'keywords', 'entities', 'labels'];
+const TAG_KEYS = ['tags', 'keywords', 'entities', 'labels', 'tags_json'];
 /** 作用域字段候选名。 */
 const SCOPE_KEYS = [
     'scope', 'scope_key', 'scopeKey', 'workspace_id', 'workspaceId', 'workspace',
@@ -457,9 +457,10 @@ const SCOPE_KEYS = [
 ];
 /** 类型/层字段候选名。 */
 const TYPE_KEYS = ['kind', 'type', 'category', 'layer', 'role', 'status', 'lifecycle_state'];
-/** 删除/失效标记。 */
+/** 删除/失效标记。dsh-memory-gate 用 state='tombstoned' 表示墓碑,含义等同 deleted。 */
 const DEAD_STATUS = new Set([
     'deleted', 'superseded', 'archived', 'forgotten', 'dormant', 'rejected', 'quarantined', 'invalid',
+    'tombstoned',
 ]);
 function firstKey(obj, keys) {
     for (const k of keys)
@@ -799,6 +800,11 @@ export function openSqliteSource(opts, logger, refreshMs = 0) {
         ok: store.ok,
         label: store.label,
         search: store.search,
+        /* 必须显式转发 list:这里返回的是**新对象**,不转发等于把源的能力吃掉 ——
+         * combineStores 的单源分支与识海投影都靠 list 枚举全部条目,缺了就直接退化成空图。 */
+        ...(typeof store.list === 'function'
+            ? { list: (n) => store.list(n) }
+            : {}),
         close() {
             try {
                 db.close();

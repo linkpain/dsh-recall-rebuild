@@ -30,6 +30,8 @@ export interface ConsolidationResult {
     reinforced: number;
     /** 处理前的 pending 碎片数。 */
     pending: number;
+    /** 本轮因超出 maxEntries 被容量淘汰的条目数(连同其联想边)。 */
+    evicted: number;
 }
 /**
  * 执行一次巩固。返回执行结果;任何失败都不抛错:

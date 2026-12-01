@@ -18,42 +18,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { effectiveWeight } from './consolidated.js';
+import { effectiveWeight, evictByScore, keepScore } from './consolidated.js';
 import { buildCharNgramVector } from './store.js';
 import { toEpochMs } from './sources/kit.js';
 /** 路由前缀:页面 /recall-rebuild/sea/,数据 /recall-rebuild/sea/data。 */
 export const SEA_ROUTE_PREFIX = '/recall-rebuild';
-/**
- * 容量淘汰:超出上限时保留谁。
- *
- * 为什么不能只「丢最老的」(v0.1.25 的做法):那等价于假设「老 = 不重要」,但巩固层
- * 里恰恰是早期的稳定偏好与长期规律分值最高 —— 按时间淘汰会先把最有价值的记忆扔掉,
- * 留下最近几天的一堆碎片。实测 325 条 / 114 条每天,约 8 天就会撞上默认 1200 上限。
- *
- * 现在的评分是「置信度 × 使用强度 × 新鲜度」:
- * - confidence:来源碎片支持的稳定度(TOUCH_CONFIDENCE_GAIN 调小后这一维重新有了区分力);
- * - touchCount:被召回命中过几次(乘对数,避免单次命中就压过一切);
- * - 新鲜度:90 天半衰,只作为同分时的次序依据,不主导淘汰。
- * 同分时**先丢最老的** —— 保留原策略作为兜底次序,让输出对同一份数据可复现。
- */
-export function keepScore(m, now) {
-    const touches = Math.log1p(Math.max(0, m.touchCount ?? 0));
-    const ageDays = Math.max(0, (now - (m.updatedAt ?? m.createdAt)) / DAY_MS);
-    const freshness = Math.pow(0.5, ageDays / 90);
-    const statusFactor = m.status === 'superseded' ? 0.3 : m.status === 'dormant' ? 0.6 : 1;
-    return (m.confidence ?? 0) * (1 + touches) * (0.5 + 0.5 * freshness) * statusFactor;
-}
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** 按 keepScore 淘汰到 maxNodes 条,返回的数组仍按 createdAt 升序(渲染器契约)。 */
-export function evictByScore(memories, maxNodes, now = Date.now()) {
-    if (maxNodes <= 0 || memories.length <= maxNodes)
-        return memories;
-    const ranked = memories
-        .map((m) => ({ m, s: keepScore(m, now) }))
-        .sort((a, b) => (b.s - a.s) || (b.m.createdAt - a.m.createdAt));
-    const keep = new Set(ranked.slice(0, maxNodes).map((r) => r.m.id));
-    return memories.filter((m) => keep.has(m.id));
-}
+// keepScore / evictByScore 已下沉到 consolidated.ts:淘汰现在是存储层的职责
+// (落盘前必须做),不再只是渲染投影时的顺手一刀。这里保留再导出,
+// 让既有调用方(verify-sea.mjs 从 dist/web.js 解构)不用改。
+export { keepScore, evictByScore };
 /**
  * 巩固层 → 渲染器数据(纯函数,verify.mjs 直接断言)。
  *

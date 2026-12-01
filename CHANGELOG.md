@@ -6,6 +6,42 @@
 
 ## [Unreleased]
 
+暂无。
+
+## [0.1.27] - 2026-12-01
+
+这一批全部来自对**生产巩固层数据**(352 条记忆 / 79 轮真实日志)的复盘,核心是「注入的回忆为什么会跑题」:一批高置信的通用条目把真实检索结果整体挤掉了,而置信度本身又是失真的。
+
+### Fixed
+
+- **巩固条目无差别垄断回忆**(最严重)。`decideInjection` 对 `status === 'active'` 直接返回 `inject: true`,完全不看当前话题;`mergeConsolidated` 又给它们恒定的 `priority: 10`,而底层检索碎片是 `priority: 0`,最后 `sort().slice(0, maxResults * 2)` 只留 10 条 —— 339 条 active 条目把真实检索结果整体挤出窗口。实测 79 轮日志里巩固条目出现 524 次、底层碎片只有 146 次(3.6:1),最后一轮注入的依据 id **全部**是 `c_*`。现在:
+  - `decideInjection` 的 active 分支加相关性门槛 `consolidate.activeMinSimilarity`(默认 **0.2**),不达标返回新状态 `reason: 'irrelevant'` 并不注入;`InjectionDecision` 增加 `best` 字段带回相关性分。
+  - 门槛是拿真实数据标定的:339 条 active × 每轮真实碎片算 Jaccard —— 0.10 平均 37.8 条过线(等于不筛)、0.15 是 13.9 条、**0.20 是 7.3 条(p90 15)**,与 10 个槽位量级匹配。
+  - `priority` 由恒 10 改为 `6 + round(similarity × 4)`(6–10),相关性越强越靠前。
+  - 返回逻辑由「全局排序」改为**分池配额**:底层碎片 ≤ 50% 槽位、巩固直取 ≤ 40%、联想扩散 ≤ 15%(至少 1),剩余空位再回填底层碎片。纯全局排序正是旧问题的成因。
+  - 联想扩散的 priority 6/4 → 5/3,不再压过巩固直取。
+- **`touch` 打在错误位置,置信度与 `touchCount` 全部失真**。`touched.push(m.id)` 位于 `if (!decision.inject) continue;` **之前**,于是每一轮都把整份 active 列表 touch 一遍,与「本轮是否真的用上它」无关 —— 旁边的注释写的却是相反的意思。后果:生产库置信度顶格 241/352(68.5%),`touchCount` 分布呈整齐堆积(8×81、34×67、49×46、43×42、55×76、3×27),`dormant` 恒为 **0**(每轮刷新 `lastRecalledAt`),**遗忘机制在生产环境从未生效过**。现在只有真正进窗的条目才 touch。
+- **重建 prompt 的字数要求和配置上限自相矛盾**。prompt 第 5 条写死「篇幅控制在 400 字以内」,而 `rebuild.maxOutputChars` 默认已是 800 —— 模型按 400 字写完就停,800 的预算永远用不上,截断逻辑长期空转(实测注入 p50 453 字 / max 600)。现在 `REBUILD_SYSTEM` 常量改为 `buildRebuildSystem(maxOutputChars)` 函数,取 `floor(maxOutputChars × 0.9)`(留 10% 余量,模型对字数只有模糊感觉),下限 120。
+- **重建彻底失败时这一轮完全没有记忆**。原先 `if (!rebuilt || !rebuilt.text)` 直接放弃;现在降级为原文碎片注入(`rebuiltFrom: 'fallback'`),只有连检索碎片都没有才真放弃。实测 79 轮里 6 轮落到这里。`raw`(用户配置选择)与 `fallback`(运行时降级)正文形态相同、成因不同,分开记。
+- **巩固层存储没有上限**。`evictByScore` 原先只在识海**投影**时调用,`consolidated/memories.json` 本身无限增长(实测 99 条/天,8–10 天撞上 `sea.maxNodes` 1200)。现在 `keepScore`/`evictByScore` 下沉到 `consolidated.ts`,新增 `ConsolidatedStore.evictToLimit()`:超限按评分淘汰,连同双向联想边一起清理。上限是新配置 `consolidate.maxEntries`(默认 1200),`ConsolidationResult` 增加 `evicted` 计数,`/recall-rebuild now` 会报出来。`web.ts` 保留再导出,识海行为不变(只是从此淘汰也真的作用到存储层)。
+
+- **存量数据里被写坏的置信度与命中次数不会自愈**。B 的修复只改未来的行为:那 352 条条目的 `confidence` 已被批量抬到 0.95、`touchCount` 涨到 6~58,是**已经写进文件的假数据**。而 `isDormant` 第一行就是 `if (m.confidence >= opts.confidenceThreshold) return false;`,于是全员越过闸门 —— 生产库 `dormant` 恒为 0,**遗忘机制在这批数据上等于没有**,容量淘汰也会先扔掉最新记忆。现在 `ConsolidatedStore.load()` 会做一次带版本号的数据迁移(`meta.schemaVersion` 1 → 2):按 `sourceIds.length` 用 `calcConfidence` 重算置信度(1 条 → 0.35、2 条 → 0.45……),`touchCount` 归零、`lastRecalledAt` 清空 —— 旧计数已无法区分「真用上」和「被批量误触」,继续沿用等于把噪音当信号。`superseded` 条目只重算置信度、不改状态。迁移前把原 `memories.json` 备份成 `memories.json.v1.bak`,**备份失败就不迁移**(没退路时宁可不动)。带版本号是为了只迁移一次,不会把用户后来正常使用攒出的真实命中记录反复抹掉。实测在这台机器的真实库上:平均置信度 0.883 → 0.375,`touchCount` 上限 59 → 47,第二次加载确认幂等。
+
+- **`@restregular/dsh-memory` 的路径一直指错,整个源探不到**。本插件原先探测的是 `<DSH_HOME>/memory-vector`,但那其实是上游的**模型安装根**(installRoot),真正的记忆库在 `storeDir`(默认是启动目录下的 `.dsh-memory`),正文是 `global.jsonl` 与 `projects/<sha1>.jsonl`,向量边车 `projects/<sha1>.vec` 与正文同层。跑遍全机找不到一个 `.vec`,一半原因是上游默认不开向量后端,另一半就是这里根本没往里看。现在按 `<cwd>/.dsh-memory` → `~/.dsh-memory` → 旧的 `<DSH_HOME>/memory-vector` 顺序探测,并且**只认上游自己的文件形态**(`global.jsonl` 或 `projects/*.jsonl`、`_` 前缀的内部日志一律不算)—— 机器上正好有 `@furongjun1999/dsh-memory` 的 `<DSH_HOME>/.dsh-memory`,只按「有没有 jsonl」判存在会把它的 `_audit.jsonl` 当记忆读进来。
+- **SQLite 通道把 `list` 能力吃掉了**。`openSqliteSource` 只转发 `search`/`close`,而 `combineStores` 的单源分支与识海投影都要靠 `list` 枚举全部条目 —— 缺了就直接退化成空图。现在显式转发。
+
+### Added
+
+- **`dsh-memory-gate` adapter**(源 id `gate`):`$DSH_HOME/memory/cbdc.sqlite` 的表 `claims`。它的列名(`content` / `tags_json` / `state` / `valid_from` / `valid_until`)全部落在通用嗅探的候选里,所以**没有为它写任何专用解析**;只需把 `tombstoned` 补进墓碑状态集(它的三态是 active/superseded/tombstoned,后两种必须过滤,否则召回会把用户已经推翻的说法当事实)。表名只给 `claims`:库里的 `claim_fts` 是 FTS5 虚表,正文与它重复。
+- `rebuild.prefetchFallbackTimeoutMs`(默认 **3500**):预取未命中的「当轮阻塞补做」有独立时间预算。`timeoutMs`(8s)是「一次重建最多花多久」防自掐,本值是「用户愿意等多久」。实测未命中轮 p50 要等 5.2s,超出预算就提前放弃、走上面的原文降级。设 0 退回旧行为。
+- 半截结果(`partial`)不再写入预取缓存,改为重新排一次后台预取 —— 否则一段没说完的记忆会被反复复用直到 TTL 过期。
+
+### Tests
+
+- `verify.mjs` 353 → **384** 条断言,新增覆盖:A(相关/无关/superseded 三种进窗行为 + `activeMinSimilarity=0` 兼容开关)、B(touch 只落真正用上的条目)、C(提示词篇幅随配置变化、不写死 400、留 10% 余量、极小值下限)、D(重建失败降级为原文 + 日志标注 fallback + 不再记成错误)、E(阻塞补做按独立预算提前收手)、F(`evictToLimit` 淘汰最低分、高分老条目不按时间丢、连带清边、未超限不动)。
+- `verify-sources.mjs` 38 → **53** 条断言,新增覆盖:storeDir 形态(fixture 造 `<cwd>/.dsh-memory/{global.jsonl,projects/*.jsonl+vec}`,断言候选根顺序、不再把 `<DSH_HOME>/.dsh-memory` 当候选、`_` 前缀内部日志不算记忆、projects 下的 `.vec` 稠密邻居被带回)、gate adapter(active 读得到 / superseded 与 tombstoned 过滤 / FTS 虚表不重复占位)、SQLite 通道的 `list` 转发。
+- `eval-consolidate.mjs` 的 B 段断言**语义反转**:原「B. 高置信条目照常注入」测的是缺陷本身(高置信 ≠ 与话题相关),改为「高置信但话题无关 → 不注入」+「高置信且话题相关 → 注入」+「稍弱改写仍能过 0.2 门槛」。
+
 ## [0.1.26] - 2026-11-30
 
 这一版全部来自对本机真实运行数据的复盘:72 轮日志、325 条巩固记忆、255 条联想边。核心是**修一个把功能打没了的回退**。
@@ -185,6 +221,7 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/linkpain/dsh-recall-rebuild/releases/tag/v0.1.25

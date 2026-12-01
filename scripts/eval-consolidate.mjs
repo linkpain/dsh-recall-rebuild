@@ -170,12 +170,16 @@ check('B. 高置信条目不被遗忘', store.get('m4').status === 'active');
 // 硬要求它唤醒等于要求这个启发式做语义理解——那是 Roadmap 里嵌入模型的事。
 // 评测只对当前实现承诺的能力打分,不给自己发安慰奖。
 const evidence = ['下个月成都那趟出差要准备什么'];
+// A 修复后 active 也要过相关性门槛(activeMinSimilarity 默认 0.2):
+// 这条门槛是「注入的回忆必须和当前话题有关」的唯一保障,所以评测里必须显式带上,
+// 否则测的是一段已经不存在的旧行为。
+const gate = { reviveSimilarity: 0.15, maxInject: 2, activeMinSimilarity: 0.2 };
 const injected = [];
 let revivedSoFar = 0;
 const revived = [];
 for (const [id] of seed) {
   const m = store.get(id);
-  const d = decideInjection(m, evidence, { reviveSimilarity: 0.15, maxInject: 2 }, revivedSoFar);
+  const d = decideInjection(m, evidence, gate, revivedSoFar);
   if (d.revived) { revivedSoFar += 1; revived.push(id); }
   if (d.inject) injected.push(id);
 }
@@ -183,7 +187,17 @@ check('B. 相关休眠条目被唤醒', revived.includes('m5'), revived.join(','
 check('B. 唤醒条数受本轮注入上限约束', injected.filter((id) => id !== 'm4').length <= 2, injected.join(','));
 check('B. 无关休眠条目保持休眠',
   !revived.includes('m1') && !revived.includes('m3'), revived.join(',') || '无');
-check('B. 高置信条目照常注入', injected.includes('m4'));
+// 旧断言是「高置信条目照常注入」——那是 A 缺陷本身:置信度高不代表与当前话题有关。
+// 现在 m4(芒果过敏,conf 0.9)与「成都出差」无关,必须被门槛挡下;
+// 换成「芒果」相关的话题时它才进来。
+check('B. 高置信但话题无关 → 不注入', !injected.includes('m4'), injected.join(','));
+// 证据用的是「用户真会这么说」的口语长句,不是把条目原文复述一遍 ——
+// 门槛 0.2 是 Jaccard(中文 2-gram),对长度差敏感:实测「这次去成都吃芒果要注意什么」
+// 只有 0.087(主语和注意力都在出差上),「我吃芒果好像会起疹子」有 0.278 能过线。
+check('B. 高置信且话题相关 → 注入',
+  decideInjection(store.get('m4'), ['我吃芒果好像会起疹子'], gate, 0).inject === true);
+check('B. 稍弱的改写仍能过 0.2 门槛(门槛不过紧)',
+  decideInjection(store.get('m4'), ['用户吃芒果过敏起疹子'], gate, 0).inject === true);
 // 唤醒是「复活」不是「无视上限全塞进去」:上限只约束附带注入的条数
 check('B. 被唤醒的条目本身仍然注入', injected.includes('m5'));
 

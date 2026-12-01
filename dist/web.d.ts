@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ConsolidatedMemory, ConsolidatedStore, LinkGraph } from './consolidated.js';
+import { evictByScore, keepScore } from './consolidated.js';
 import type { LoggerLike, MemoryRecord, MemoryStore } from './store.js';
 /** 路由前缀:页面 /recall-rebuild/sea/,数据 /recall-rebuild/sea/data。 */
 export declare const SEA_ROUTE_PREFIX = "/recall-rebuild";
@@ -25,22 +26,7 @@ export interface SeaGraph {
     nodes: SeaNode[];
     links: SeaLink[];
 }
-/**
- * 容量淘汰:超出上限时保留谁。
- *
- * 为什么不能只「丢最老的」(v0.1.25 的做法):那等价于假设「老 = 不重要」,但巩固层
- * 里恰恰是早期的稳定偏好与长期规律分值最高 —— 按时间淘汰会先把最有价值的记忆扔掉,
- * 留下最近几天的一堆碎片。实测 325 条 / 114 条每天,约 8 天就会撞上默认 1200 上限。
- *
- * 现在的评分是「置信度 × 使用强度 × 新鲜度」:
- * - confidence:来源碎片支持的稳定度(TOUCH_CONFIDENCE_GAIN 调小后这一维重新有了区分力);
- * - touchCount:被召回命中过几次(乘对数,避免单次命中就压过一切);
- * - 新鲜度:90 天半衰,只作为同分时的次序依据,不主导淘汰。
- * 同分时**先丢最老的** —— 保留原策略作为兜底次序,让输出对同一份数据可复现。
- */
-export declare function keepScore(m: ConsolidatedMemory, now: number): number;
-/** 按 keepScore 淘汰到 maxNodes 条,返回的数组仍按 createdAt 升序(渲染器契约)。 */
-export declare function evictByScore(memories: ConsolidatedMemory[], maxNodes: number, now?: number): ConsolidatedMemory[];
+export { keepScore, evictByScore };
 /**
  * 巩固层 → 渲染器数据(纯函数,verify.mjs 直接断言)。
  *

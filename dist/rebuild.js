@@ -6,7 +6,18 @@ const TRUNCATE_HINT = '…(已截断)';
  * 没有信息量,不如老老实实报「本轮没有记忆」。
  */
 const PARTIAL_MIN_CHARS = 60;
-const REBUILD_SYSTEM = `你是长期记忆重建器,服务于一位用户的日常对话助手。
+/**
+ * 按配置生成重建提示词。
+ *
+ * 篇幅必须跟着 `rebuild.maxOutputChars` 走,不能再写死:以前这里硬编码 400 字,
+ * 而配置上限早已放到 800,结果是模型自己把话说完就停,800 的预算永远用不上,
+ * 截断逻辑长期空转;用户调大上限也没有任何效果(实测注入 p50 453 字、max 600)。
+ * 这里留 10% 余量:模型对字数只有模糊感觉,写到「约 N 字」常常略微超一点,
+ * 留出余量可以让「正常写完」落在上限内,避免末尾被硬切。
+ */
+export function buildRebuildSystem(maxOutputChars) {
+    const budget = Math.max(120, Math.floor(maxOutputChars * 0.9));
+    return `你是长期记忆重建器,服务于一位用户的日常对话助手。
 
 现在,当前对话触发了对过往记忆的回忆,下面给出一批从记忆库检索到的真实记忆碎片。
 请把它们「重建」成一段自然连贯、带语境与情绪的回忆片段——就像当事人真的回忆起这段经历。
@@ -16,7 +27,8 @@ const REBUILD_SYSTEM = `你是长期记忆重建器,服务于一位用户的日�
 2. 保留时间感、场景感、人物关系与情绪基调;若碎片不含情绪,不要硬加。
 3. 用自然口语陈述,像一段回忆,不要列条目、不要用"记忆碎片""检索结果""根据记录"等字眼。
 4. 只输出回忆片段正文本身,不要解释、不要总结、不要开场白。
-5. 篇幅控制在 400 字以内;碎片之间若讲的是同一件事,合并成一处说,不要重复陈述。`;
+5. 篇幅控制在约 ${budget} 字以内;碎片之间若讲的是同一件事,合并成一处说,不要重复陈述。`;
+}
 /** 从宿主解析默认模型路由(agentDefaultModel 是可选服务,缺失时返回 undefined)。 */
 export function resolveModelRoute(ctx) {
     try {
@@ -103,7 +115,7 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
     }, opts.timeoutMs);
     const sink = { text: '' };
     try {
-        await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal, sink);
+        await streamText(ctx, route, buildRebuildSystem(opts.maxOutputChars), user, opts, ac.signal, sink);
         const raw = sink.text.trim();
         if (!raw) {
             if (diag)

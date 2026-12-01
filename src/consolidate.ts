@@ -13,6 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { ConsolidateOptions } from './config.js';
 import type { LoggerLike, MemoryStore } from './store.js';
 import {
+  calcConfidence,
   clusterize,
   confidenceStats,
   findSupersedePairs,
@@ -49,18 +50,6 @@ const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的
 function unifyUserKey(frags: { userKey: string | null }[]): string | null {
   const keys = new Set(frags.map((f) => f.userKey).filter((k): k is string => !!k));
   return keys.size === 1 ? (Array.from(keys)[0] ?? null) : null;
-}
-
-/**
- * 置信度:来源碎片越多越稳(0.25 起,每多 1 条 +0.1,封顶 0.9)。
- *
- * 起点必须低于默认 confidenceThreshold(0.4):否则「只被单次观察支撑」的条目
- * 一开始就 ≥0.6,isDormant 的第一条分支永远命中,遗忘扫描成为死代码。
- * 现在的语义是:1 条碎片 → 0.35(脆弱,长期不再被想起就会休眠),
- * 2 条 → 0.45(过线,稳定),碎片越多越稳。
- */
-function calcConfidence(fragmentCount: number): number {
-  return Math.min(0.9, 0.25 + fragmentCount * 0.1);
 }
 
 async function consolidateText(
@@ -111,6 +100,8 @@ export interface ConsolidationResult {
   reinforced: number;
   /** 处理前的 pending 碎片数。 */
   pending: number;
+  /** 本轮因超出 maxEntries 被容量淘汰的条目数(连同其联想边)。 */
+  evicted: number;
 }
 
 /**
@@ -133,17 +124,17 @@ export async function runConsolidation(
   nowOverride?: number,
 ): Promise<ConsolidationResult> {
   if (!opts.enabled) {
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0 };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0 };
   }
   const now = nowOverride ?? Date.now();
   const pending = consolidated.pending();
   if (pending.length === 0) {
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0 };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0 };
   }
   const route = resolveModelRoute(ctx);
   if (!route) {
     logger.debug?.('[recall-rebuild] 巩固:未解析到默认模型路由,保留 pending 下次再试');
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length, evicted: 0 };
   }
   const items = pending.slice(-opts.maxFragmentsPerRun);
   const itemViews = items.map((p) => ({ id: p.id, content: p.content }));
@@ -297,6 +288,10 @@ export async function runConsolidation(
   // maxFragmentsPerRun 的旧碎片一并丢掉(它们既没被巩固,也没机会重试)。
   consolidated.clearPending(items.map((p) => p.id));
   consolidated.markRun(now);
+  // 落盘前先做容量淘汰:巩固层不是只增不减的日志,它是「早就该忘掉的就不留」的模型。
+  // 顺序很重要 —— 必须在 saveAll 之前,否则这一轮新产出的条目会先写进去再被删,
+  // 中间态落盘一次等于白写一遍全量 JSON(1200 条时约 600KB)。
+  const evicted = consolidated.evictToLimit(opts.maxEntries, now);
   consolidated.saveAll();
   // 置信度分布自检:顶格比例过高说明信号又退化成常数了。只告警不改数据 ——
   // 悄悄改分会让「这条记忆有多可信」这件事失去可追溯性。
@@ -306,6 +301,11 @@ export async function runConsolidation(
       `[recall-rebuild] 置信度饱和告警: ${confStat.saturated}/${confStat.count} 条` +
         `(${Math.round(confStat.ratio * 100)}%)顶在 ${confStat.max},超过 ${Math.round(SATURATION_MAX_RATIO * 100)}% 上限;` +
         ` 检查 TOUCH_CONFIDENCE_GAIN 是否被调大,或加固路径是否在无差别 touch`,
+    );
+  }
+  if (evicted.length > 0) {
+    logger.info(
+      `[recall-rebuild] 巩固层超出 ${opts.maxEntries} 条上限,按评分淘汰了 ${evicted.length} 条(连同其联想边)`,
     );
   }
   logger.info(
@@ -321,5 +321,6 @@ export async function runConsolidation(
     superseded,
     reinforced,
     pending: pending.length,
+    evicted: evicted.length,
   };
 }

@@ -14,6 +14,7 @@ import {
   openLtmSource,
   openPlainDshMemorySource,
   openNebulaSource,
+  openGateSource,
 } from './sqlite-sources.js';
 import {
   openJipikaSource,
@@ -24,6 +25,7 @@ import {
   openMemoryEngineSource,
   openMemoryTiersSource,
   openVectorJsonlSource,
+  hasVectorJsonl,
   openAutoMemorySource,
   autoMemoryRoot,
   hasAutoMemoryScopes,
@@ -220,8 +222,17 @@ export const SOURCES: SourceSpec[] = [
     id: 'memory-vector',
     label: '@restregular/dsh-memory',
     kind: 'jsonl',
-    open: (ctx) => openVectorJsonlSource(ctx.logger, ctx.refreshMs ?? 0),
-    probe: () => hasFilesIn(path.join(dshHome(), 'memory-vector'), ['.jsonl']),
+    open: (ctx) => openVectorJsonlSource(ctx.logger, ctx.refreshMs ?? 0, ctx.cwd),
+    // 认的是 storeDir(默认 .dsh-memory,相对启动目录),不是 <DSH_HOME>/memory-vector
+    // (那是上游的模型安装根)。见 file-sources.ts 里 vectorStoreRoots 的注释。
+    probe: (ctx) => hasVectorJsonl(ctx.cwd),
+  },
+  {
+    id: 'gate',
+    label: 'dsh-memory-gate',
+    kind: 'sqlite',
+    open: (ctx) => openGateSource(ctx.logger, ctx.refreshMs ?? 0),
+    probe: () => anyFile(path.join(dshHome(), 'memory', 'cbdc.sqlite'), path.join(os.homedir(), '.dsh', 'memory', 'cbdc.sqlite')),
   },
   {
     id: 'auto-memory',

@@ -247,13 +247,56 @@ export function openAutoMemorySource(logger, refreshMs = 0) {
         return emptyStore('dsh-auto-memory', logger, '没有可读的记忆文件');
     return makeTextStore('dsh-auto-memory', docs, logger, { reload: collect, refreshMs });
 }
-/** @restregular/dsh-memory:~/.dsh/memory-vector/*.jsonl(按 scope 分文件)。 */
-export function openVectorJsonlSource(logger, refreshMs = 0) {
-    const root = path.join(dshHome(), 'memory-vector');
+/**
+ * @restregular/dsh-memory 的正文与向量边车在哪。
+ *
+ * 这里原先只认 `<DSH_HOME>/memory-vector`,但那其实是上游的**运行时/模型安装根**
+ * (installRoot),不是记忆库。上游真正的 `storeDir` 默认是 `.dsh-memory`(相对启动
+ * 目录),里面是 `global.jsonl` 与 `projects/<sha1>.jsonl`,边车 `projects/<sha1>.vec`
+ * 就放在同一层。路径指错的后果不是「读少一点」,而是**整个源探不到** —— 这也解释了
+ * 「整机扫不出一个 .vec」:一半是上游默认不开向量后端,另一半是这里根本没往里看。
+ *
+ * 因此按优先级列出候选根:显式绝对路径的 storeDir 由用户配置决定,这里只覆盖
+ * 「装在默认位置」的情况。顺序按「越可能是真实库」排,取第一个存在且非空的。
+ *
+ * 注意**不能**把 `<DSH_HOME>/.dsh-memory` 当候选:那个目录属于 @furongjun1999/dsh-memory
+ * (灵枢)的 MDCG 库,里面全是 `_audit.jsonl` `_recent.jsonl` 之类的内部日志。按「有没有
+ * jsonl」判存在会把别人的审计日志当记忆读进来 —— 所以判定必须认上游自己的文件形态:
+ * `global.jsonl` 或 `projects/<sha1>.jsonl`,而且 `_` 开头的内部文件一律不算。
+ */
+export function vectorStoreRoots(cwd) {
+    const roots = [
+        path.join(cwd || process.cwd(), '.dsh-memory'),
+        path.join(userHome(), '.dsh-memory'),
+        // 旧位置:上游把 installRoot 与 storeDir 混用过一段时间,留着做兼容探测。
+        path.join(dshHome(), 'memory-vector'),
+    ];
+    return [...new Set(roots)];
+}
+/** 某个具体目录下是否真有 @restregular 的正文库里(不读内容,只认文件形态)。 */
+function hasVectorJsonlIn(root) {
     if (!isDir(root))
-        return emptyStore('@restregular/dsh-memory', logger, '未找到 memory-vector');
+        return false;
+    if (isFile(path.join(root, 'global.jsonl')))
+        return true;
+    const projects = path.join(root, 'projects');
+    if (!isDir(projects))
+        return false;
+    const files = walkFiles(projects, { exts: ['.jsonl'], maxFiles: 8 });
+    return files.some((f) => !path.basename(f).startsWith('_'));
+}
+/** 任一候选根下是否有正文 jsonl(供 auto 探测用,不读内容)。 */
+export function hasVectorJsonl(cwd) {
+    return vectorStoreRoots(cwd).some((root) => hasVectorJsonlIn(root));
+}
+/** @restregular/dsh-memory:storeDir 下的 *.jsonl(按 scope 分文件),向量在 .vec 边车。 */
+export function openVectorJsonlSource(logger, refreshMs = 0, cwd) {
+    const root = vectorStoreRoots(cwd).find((r) => isDir(r) && hasVectorJsonlIn(r));
+    if (!root) {
+        return emptyStore('@restregular/dsh-memory', logger, '未找到 .dsh-memory 记忆库');
+    }
     const collect = () => {
-        const files = walkFiles(root, { exts: ['.jsonl'], maxFiles: 200 }).filter((f) => !/approvals\.jsonl$/i.test(f));
+        const files = walkFiles(root, { exts: ['.jsonl'], maxFiles: 200 }).filter((f) => !/approvals\.jsonl$/i.test(f) && !path.basename(f).startsWith('_'));
         const docs = [];
         let vecHits = 0;
         for (const file of files) {

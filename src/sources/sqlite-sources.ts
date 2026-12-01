@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { dshHome, isFile, openSqliteSource, readSqliteDocs, openSqlite, listTables, tableColumns } from './kit.js';
+import { dshHome, userHome, isFile, openSqliteSource, readSqliteDocs, openSqlite, listTables, tableColumns } from './kit.js';
 import type { LoggerLike, MemoryStore } from '../store.js';
 
 /** 一个 SQLite 记忆源:候选库文件 + 优先表名。 */
@@ -148,6 +148,36 @@ export function openNebulaSource(cwd: string, logger: LoggerLike, refreshMs = 0)
         path.join(dshHome(), 'memory-nebula', 'nebula.db'),
       ],
       tables: ['memories', 'memory', 'entries'],
+    },
+    logger,
+    refreshMs,
+  );
+}
+
+/**
+ * dsh-memory-gate:`$DSH_HOME/memory/cbdc.sqlite`,核心表 `claims`。
+ *
+ * 这条源是**零解析成本**接上的典型:列名 `content` / `tags_json` / `state` /
+ * `valid_from` / `valid_until` 全部落在 kit.ts 的嗅探候选里(content → TEXT_KEYS,
+ * tags_json → TAG_KEYS,state → DEAD_STATUS 判定,valid_from → TIME_KEYS),
+ * 所以不需要为它写任何专用解析。它的语义还正好和本插件对齐:
+ * `state` 的三态 active/superseded/tombstoned 就是「在用 / 被覆盖 / 已删」,
+ * 后两种必须过滤掉 —— 否则召回会把用户已经推翻的说法当事实。
+ *
+ * 表名只给 `claims`:库里的 `claim_fts` 是 FTS5 虚表(影子表 `claim_fts_*` 也会被
+ * listTables 排除),正文与它重复,读进来只会让同一条记忆占两个候选位。
+ */
+export function openGateSource(logger: LoggerLike, refreshMs = 0): MemoryStore {
+  return resolveSqliteSource(
+    {
+      id: 'gate',
+      label: 'dsh-memory-gate',
+      type: 'gate',
+      files: [
+        path.join(dshHome(), 'memory', 'cbdc.sqlite'),
+        path.join(userHome(), '.dsh', 'memory', 'cbdc.sqlite'),
+      ],
+      tables: ['claims'],
     },
     logger,
     refreshMs,

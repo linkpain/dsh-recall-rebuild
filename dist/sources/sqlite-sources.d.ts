@@ -38,6 +38,20 @@ export declare function openPlainDshMemorySource(cwd: string, logger: LoggerLike
  * 因此同时探测当前工作区与 DSH_HOME 下的 meow 库。
  */
 export declare function openNebulaSource(cwd: string, logger: LoggerLike, refreshMs?: number): MemoryStore;
+/**
+ * dsh-memory-gate:`$DSH_HOME/memory/cbdc.sqlite`,核心表 `claims`。
+ *
+ * 这条源是**零解析成本**接上的典型:列名 `content` / `tags_json` / `state` /
+ * `valid_from` / `valid_until` 全部落在 kit.ts 的嗅探候选里(content → TEXT_KEYS,
+ * tags_json → TAG_KEYS,state → DEAD_STATUS 判定,valid_from → TIME_KEYS),
+ * 所以不需要为它写任何专用解析。它的语义还正好和本插件对齐:
+ * `state` 的三态 active/superseded/tombstoned 就是「在用 / 被覆盖 / 已删」,
+ * 后两种必须过滤掉 —— 否则召回会把用户已经推翻的说法当事实。
+ *
+ * 表名只给 `claims`:库里的 `claim_fts` 是 FTS5 虚表(影子表 `claim_fts_*` 也会被
+ * listTables 排除),正文与它重复,读进来只会让同一条记忆占两个候选位。
+ */
+export declare function openGateSource(logger: LoggerLike, refreshMs?: number): MemoryStore;
 /** 供 auto 探测:某个插件是否「看起来装了」(库文件存在)。 */
 export declare function looksInstalled(spec: SqliteSourceSpec): boolean;
 /** 列出库里所有表名(调试/诊断用,失败返回空数组)。 */

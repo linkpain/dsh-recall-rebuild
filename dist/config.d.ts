@@ -44,6 +44,18 @@ export interface RebuildOptions {
      * true = 宁可等一次也不让这一轮没有记忆;false = 坚持 0 等待,空轮等下一轮预取。
      */
     prefetchFallback: boolean;
+    /**
+     * 阻塞补做时最多等多久(ms),独立于 timeoutMs。
+     *
+     * 为什么需要单独一个上限:timeoutMs 是「一次重建最多花多久」,默认 8000 是为了让
+     * 本来能成功的重建别被自己掐断;但那 8 秒是用户真实在等的时长。实测注入轮 p50
+     * 5.2 秒 —— 每一轮都这样,主观上就是「这个助手反应很慢」。
+     *
+     * 折中:阻塞补做最多等这么久,超时后走两段降级(超时抢救的半截正文 → 原文碎片),
+     * 这一轮依然有记忆,只是不如慢慢重建的完整。要恢复旧的「等满 timeoutMs」,
+     * 把它设成 >= timeoutMs 即可;设 0 表示不额外限制。
+     */
+    prefetchFallbackTimeoutMs: number;
 }
 /** 注入策略与预算。 */
 export interface InjectOptions {
@@ -180,6 +192,28 @@ export interface ConsolidateOptions {
      */
     reviveSimilarity: number;
     /**
+     * 活跃条目的注入门槛:与本轮召回碎片的相似度 ≥ 该值才进重建候选。
+     *
+     * 为什么必须加这一关:active 原先**无条件**注入,而巩固层有 300+ 条、每轮全量参与,
+     * 再加上 priority 10 的排序权重,真实检索结果被整体挤出 —— 实测 79 轮日志里
+     * c_* 巩固条目出现 524 次 vs 底层碎片 146 次(3.6:1),注入的「回忆」由一批恒定的
+     * 通用条目主导,和当前话题无关。这与「重建式回忆」的承诺直接冲突。
+     *
+     * 0.2 用真实数据标定(339 条 active × 每轮真实碎片算 Jaccard):平均每轮 7.3 条过线、
+     * p90 15 条,与 maxResults*2 的槽位量级匹配;0.1 会放进 37.8 条(等于不筛),0.15 偏松。
+     * 取 0 即可退回旧行为(全量注入)。
+     */
+    activeMinSimilarity: number;
+    /**
+     * 巩固层条目上限(存储层容量)。超出时按 keepScore 淘汰最低分条目及其联想边。
+     *
+     * 为什么必须放在存储层:原先 evictByScore 只在识海**投影**时调用,磁盘上的
+     * memories.json 没有任何上限 —— 实测 99 条/天、且截断是「丢最老的」。
+     * 淘汰按 keepScore(置信度×使用强度×新鲜度)而不是时间,才不会先扔掉最有价值的
+     * 长期偏好。0 关闭。
+     */
+    maxEntries: number;
+    /**
      * 改口覆盖阈值(字符子序列比例,非 Jaccard):新条目与旧条目「几乎同一句话、
      * 只差一个值」时把旧的标记为 superseded。0.6 刻意高于 clusterThreshold ——
      * 误判覆盖会藏起一条仍然为真的记忆,代价比漏判高。
@@ -219,7 +253,9 @@ export interface RecallRebuildConfig {
      * - 'dsh-memory'      @max-null/dsh-memory    JSON $DSH_HOME/storages/memory.json
      * - 'memory-engine'   dsh-memory-engine       JSON $DSH_HOME/memory-engine/memories.json
      * - 'tiers'           dsh-memory-tiers        JSON $DSH_HOME/storages/memory/L1..DL3.json
-     * - 'memory-vector'   @restregular/dsh-memory JSONL $DSH_HOME/memory-vector/*.jsonl
+     * - 'memory-vector'   @restregular/dsh-memory JSONL <storeDir>/{global,projects/*}.jsonl(默认 .dsh-memory)
+     * - 'gate'            dsh-memory-gate         SQLite $DSH_HOME/memory/cbdc.sqlite(表 claims)
+     * - 'auto-memory'     dsh-auto-memory         Markdown <DSH_HOME>/memory 与工作区 memory/ 下带作用域的条目
      */
     source: string;
     /**
@@ -255,6 +291,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -266,6 +303,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;
@@ -324,6 +362,8 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         confidenceThreshold: Schema<number, number, "defined">;
         dormantDays: Schema<number, number, "defined">;
         reviveSimilarity: Schema<number, number, "defined">;
+        activeMinSimilarity: Schema<number, number, "defined">;
+        maxEntries: Schema<number, number, "defined">;
         supersedeThreshold: Schema<number, number, "defined">;
         reinforceThreshold: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -345,6 +385,8 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         confidenceThreshold: Schema<number, number, "defined">;
         dormantDays: Schema<number, number, "defined">;
         reviveSimilarity: Schema<number, number, "defined">;
+        activeMinSimilarity: Schema<number, number, "defined">;
+        maxEntries: Schema<number, number, "defined">;
         supersedeThreshold: Schema<number, number, "defined">;
         reinforceThreshold: Schema<number, number, "defined">;
     }>>, "defined">;
@@ -392,6 +434,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -403,6 +446,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;
@@ -461,6 +505,8 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         confidenceThreshold: Schema<number, number, "defined">;
         dormantDays: Schema<number, number, "defined">;
         reviveSimilarity: Schema<number, number, "defined">;
+        activeMinSimilarity: Schema<number, number, "defined">;
+        maxEntries: Schema<number, number, "defined">;
         supersedeThreshold: Schema<number, number, "defined">;
         reinforceThreshold: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -482,6 +528,8 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         confidenceThreshold: Schema<number, number, "defined">;
         dormantDays: Schema<number, number, "defined">;
         reviveSimilarity: Schema<number, number, "defined">;
+        activeMinSimilarity: Schema<number, number, "defined">;
+        maxEntries: Schema<number, number, "defined">;
         supersedeThreshold: Schema<number, number, "defined">;
         reinforceThreshold: Schema<number, number, "defined">;
     }>>, "defined">;

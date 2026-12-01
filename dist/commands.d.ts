@@ -15,7 +15,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { RecallRebuildConfig } from './config.js';
 import type { LoggerLike, MemoryStore } from './store.js';
 import type { ConsolidatedMemory, ConsolidatedStore } from './consolidated.js';
-export type CommandSub = 'now' | 'list' | 'edit' | 'forget' | 'sources' | 'help' | 'unknown';
+export type CommandSub = 'now' | 'list' | 'edit' | 'forget' | 'normalize' | 'sources' | 'help' | 'unknown';
 /** 解析后的命令参数(纯函数,可测)。 */
 export interface CommandArgs {
     sub: CommandSub;

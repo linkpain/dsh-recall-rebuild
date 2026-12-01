@@ -12,7 +12,28 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+/**
+ * 当前数据语义版本。
+ * 2 = 修了 touch 错位(只有真正进窗的条目才 touch)之后的版本;
+ * 从 1 升到 2 时会把存量条目的 confidence / touchCount 按来源碎片的真实
+ * 支持度重算一遍(见 normalizeOnLoad)。
+ */
+export const SCHEMA_VERSION = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * 置信度:来源碎片越多越稳(0.25 起,每多 1 条 +0.1,封顶 0.9)。
+ *
+ * 起点必须低于默认 confidenceThreshold(0.4):否则「只被单次观察支撑」的条目
+ * 一开始就 ≥0.6,isDormant 的第一条分支永远命中,遗忘扫描成为死代码。
+ * 现在的语义是:1 条碎片 → 0.35(脆弱,长期不再被想起就会休眠),
+ * 2 条 → 0.45(过线,稳定),碎片越多越稳。
+ *
+ * 从 consolidate.ts 挪到这里:数据迁移(normalizeOnLoad)要用同一个公式重算,
+ * 两处各写一份迟早会漂。
+ */
+export function calcConfidence(fragmentCount) {
+    return Math.min(0.9, 0.25 + fragmentCount * 0.1);
+}
 /** 中文 2-gram + 空白词的 token 集合(用于轻量相似度聚类,无需 LLM)。 */
 const STOP = new Set([
     '用户', '喜欢', '一个', '这个', '那个', '什么', '怎么', '我们', '你们', '他们',
@@ -539,23 +560,71 @@ export function isDormant(m, now, opts) {
  *   (「用户住在杭州」)与新事实(「用户搬到成都」)恰恰是高度相似的,
  *   用相似度复活它等于把刚纠正的错话重新说一遍;
  * - dormant 靠证据复活:本轮召回碎片与它足够相似 = 它又被提起了;
- * - active 直接注入。
+ * - active 也必须与证据相关才注入(activeMinSimilarity,取 0 退回旧的无条件注入)。
+ *
+ * 为什么 active 也要过相关性闸门:巩固层里存的是「恒定的高置信通用条目」,
+ * 它们与当前话题无关却是最高分 —— 无条件注入等于每轮都把同一批老话塞进提示词,
+ * 同时把真正切题的碎片挤出 maxResults*2 的窗外。实测 79 轮日志里巩固条目被引用
+ * 524 次、底层碎片仅 146 次(3.6:1),而对话内容几乎碰不到其中九成条目。
+ * 0.2 是用真实日志回放标定的:339 条 active × 每轮真实碎片,平均 7.3 条过线
+ * (p90 15),正好与 10 个候选槽位同量级;0.1 平均 37.8 条 ≈ 等于不筛。
  *
  * 唤醒的「生效」与「注入」是两件事:被提起的休眠条目都会 touch(于是醒),
  * 但一轮最多附带注入 maxInject 条,免得一堆沾边旧记忆稀释重建质量。
+ *
+ * 返回的 best 是这条条目与本轮证据的最高相似度:调用方拿它当排序权重
+ * (原先一律 priority 10),日志里也拿它解释「为什么这条进来了」。
  */
 export function decideInjection(m, evidence, opts, revivedSoFar) {
     if (m.status === 'superseded')
-        return { inject: false, revived: false, reason: 'superseded' };
-    if (m.status === 'active')
-        return { inject: true, revived: false, reason: 'active' };
+        return { inject: false, revived: false, reason: 'superseded', best: 0 };
+    // best 只算一次:active 的相关性闸门与 dormant 的唤醒判定用的是同一个证据强度。
     let best = 0;
     for (const e of evidence)
         best = Math.max(best, similarity(m.content, e));
+    if (m.status === 'active') {
+        const gate = opts.activeMinSimilarity ?? 0;
+        if (gate > 0 && best < gate)
+            return { inject: false, revived: false, reason: 'irrelevant', best };
+        return { inject: true, revived: false, reason: 'active', best };
+    }
     if (best < opts.reviveSimilarity)
-        return { inject: false, revived: false, reason: 'dormant' };
+        return { inject: false, revived: false, reason: 'dormant', best };
     const inject = revivedSoFar < opts.maxInject;
-    return { inject, revived: true, reason: inject ? 'revived' : 'revived-capped' };
+    return { inject, revived: true, reason: inject ? 'revived' : 'revived-capped', best };
+}
+/**
+ * 容量淘汰:超出上限时保留谁。
+ *
+ * 为什么不能只「丢最老的」(v0.1.25 的做法):那等价于假设「老 = 不重要」,但巩固层
+ * 里恰恰是早期的稳定偏好与长期规律分值最高 —— 按时间淘汰会先把最有价值的记忆扔掉,
+ * 留下最近几天的一堆碎片。实测 325 条 / 114 条每天,约 8 天就会撞上默认 1200 上限。
+ *
+ * 现在的评分是「置信度 × 使用强度 × 新鲜度」:
+ * - confidence:来源碎片支持的稳定度(TOUCH_CONFIDENCE_GAIN 调小后这一维重新有了区分力);
+ * - touchCount:被召回命中过几次(乘对数,避免单次命中就压过一切);
+ * - 新鲜度:90 天半衰,只作为同分时的次序依据,不主导淘汰。
+ * 同分时**先丢最老的** —— 保留原策略作为兜底次序,让输出对同一份数据可复现。
+ *
+ * 定义在存储层而不是 web.ts:淘汰从「渲染投影时顺手做」变成了「落盘前必须做」,
+ * 否则 memories.json 会无限增长(投影层淘汰只影响画布,不影响磁盘)。
+ */
+export function keepScore(m, now) {
+    const touches = Math.log1p(Math.max(0, m.touchCount ?? 0));
+    const ageDays = Math.max(0, (now - (m.updatedAt ?? m.createdAt)) / DAY_MS);
+    const freshness = Math.pow(0.5, ageDays / 90);
+    const statusFactor = m.status === 'superseded' ? 0.3 : m.status === 'dormant' ? 0.6 : 1;
+    return (m.confidence ?? 0) * (1 + touches) * (0.5 + 0.5 * freshness) * statusFactor;
+}
+/** 按 keepScore 淘汰到 maxNodes 条,返回的数组仍按 createdAt 升序(渲染器契约)。 */
+export function evictByScore(memories, maxNodes, now = Date.now()) {
+    if (maxNodes <= 0 || memories.length <= maxNodes)
+        return memories;
+    const ranked = memories
+        .map((m) => ({ m, s: keepScore(m, now) }))
+        .sort((a, b) => (b.s - a.s) || (b.m.createdAt - a.m.createdAt));
+    const keep = new Set(ranked.slice(0, maxNodes).map((r) => r.m.id));
+    return memories.filter((m) => keep.has(m.id));
 }
 /** 按快照读取的巩固层存储(内存态 + 原子落盘)。 */
 export class ConsolidatedStore {
@@ -602,13 +671,96 @@ export class ConsolidatedStore {
             this.logger.warn(`[recall-rebuild] 巩固层写 ${file} 失败: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
-    /** 从磁盘加载(容错:文件缺失/损坏 → 空)。 */
-    load() {
+    /** 上一次加载时执行的数据迁移结果(没迁移过就为 undefined)。 */
+    lastMigration;
+    /** 从磁盘加载(容错:文件缺失/损坏 → 空)。加载后会做一次数据版本迁移。 */
+    load(opts = {}) {
         this.ensureDir();
         const mems = this.readJson(this.files.memories, []);
         this.memories = new Map(mems.map((m) => [m.id, m]));
         this.links = this.readJson(this.files.links, {});
         this.meta = this.readJson(this.files.meta, { lastRunAt: 0, runCount: 0 });
+        this.normalizeOnLoad(Date.now(), opts);
+    }
+    /**
+     * 无视版本号强制重算一遍(给用户一个手动兜底:例如怀疑旧版本又写坏了数据)。
+     * 与自动迁移共用同一套口径与备份逻辑。
+     */
+    forceNormalize(opts = {}, now = Date.now()) {
+        this.meta.schemaVersion = 1;
+        this.normalizeOnLoad(now, opts);
+    }
+    /**
+     * 数据版本迁移:把被 bug 写坏的派生字段(confidence / touchCount / lastRecalledAt)
+     * 按**真实证据**重算一遍。
+     *
+     * 为什么必须做、且必须在加载时做:
+     * - confidence 与 touchCount 都是派生量,不是用户输入。旧实现每轮把整份 active
+     *   列表都 touch 一遍,于是 339 条条目的 touchCount 一起涨到 6~58,confidence
+     *   一起顶到 0.95。修代码只改未来的行为,**改不了已经写进文件的假数据**。
+     * - 假数据的后果不是「数字难看」:isDormant 第一行判 confidence >= 0.4 直接放行,
+     *   于是全员永不休眠 —— 遗忘机制在这批数据上等于没有;同时 keepScore 让它们以
+     *   10 倍以上的分数压过新记忆,容量淘汰一旦触发就先扔最新的。
+     *
+     * 重算口径(只用文件里本来就有的信息,不编造):
+     * - confidence = calcConfidence(sourceIds.length)。碎片数才是「这条记忆被几次
+     *   独立观察支撑过」的真实证据。1 条 → 0.35(脆弱),2 条 → 0.45(过线)。
+     * - touchCount = 0、lastRecalledAt 清空。原来的计数已经无法区分「真用上」和
+     *   「被批量误触」,继续沿用等于把噪音当信号;从 0 重新累计,损失只有几天的
+     *   真实命中记录,换来的是遗忘与淘汰从此可用。
+     * - superseded 条目只重算 confidence(它们不参与注入与淘汰排序的主体),
+     *   status 保持 superseded 不变 —— 「曾经这么记过」本身就是价值。
+     *
+     * 只迁移一次:迁移写完 meta.schemaVersion,之后每次加载直接跳过,不会把用户
+     * 后续正常使用攒出来的真实 touchCount 反复抹掉。
+     */
+    normalizeOnLoad(now, opts = {}) {
+        const forgetOpts = {
+            confidenceThreshold: opts.confidenceThreshold ?? 0.4,
+            dormantDays: opts.dormantDays ?? 30,
+        };
+        const from = this.meta.schemaVersion ?? 1;
+        if (from >= SCHEMA_VERSION)
+            return;
+        if (this.memories.size === 0) {
+            // 空库(新装)不需要迁移,只补版本号,免得以后误判成「待迁移的老数据」。
+            this.meta.schemaVersion = SCHEMA_VERSION;
+            this.writeJson(this.files.meta, this.meta);
+            return;
+        }
+        // 迁移前留一份原样备份。这是用户攒了几天的真实记忆,重算口径再怎么保守,
+        // 也不该是「不可回退」的操作。
+        const backup = `${this.files.memories}.v${from}.bak`;
+        try {
+            fs.copyFileSync(path.join(this.dir, this.files.memories), path.join(this.dir, backup));
+        }
+        catch (err) {
+            // 备份失败就不动数据:宁可这次不迁移,也不能在没有退路的情况下改写记忆库。
+            this.logger.warn(`[recall-rebuild] 巩固层迁移备份失败,本次跳过迁移: ${err instanceof Error ? err.message : String(err)}`);
+            return;
+        }
+        let changed = 0;
+        for (const m of this.memories.values()) {
+            const support = Math.max(1, (m.sourceIds ?? []).length);
+            const next = calcConfidence(support);
+            if (m.status !== 'superseded') {
+                m.confidence = next;
+                m.touchCount = 0;
+                delete m.lastRecalledAt;
+                m.status = isDormant(m, now, forgetOpts) ? 'dormant' : 'active';
+            }
+            else {
+                m.confidence = next;
+            }
+            changed += 1;
+        }
+        this.meta.schemaVersion = SCHEMA_VERSION;
+        this.writeJson(this.files.memories, [...this.memories.values()]);
+        this.writeJson(this.files.meta, this.meta);
+        this.lastMigration = { from, to: SCHEMA_VERSION, changed, backup };
+        this.logger.info(`[recall-rebuild] 巩固层数据迁移 v${from} → v${SCHEMA_VERSION}:` +
+            ` 重算 ${changed} 条条目的置信度与命中次数(备份 ${backup})。` +
+            ` 起因:旧版每轮误触全部条目,置信度普遍虚高到 0.95、休眠永不触发。`);
     }
     saveAll() {
         this.writeJson(this.files.memories, [...this.memories.values()]);
@@ -762,6 +914,42 @@ export class ConsolidatedStore {
         this.writeJson(this.files.memories, [...this.memories.values()]);
         this.writeJson(this.files.links, this.links);
         return true;
+    }
+    /**
+     * 存储层容量治理:条目数超上限时按 keepScore 淘汰,连同其联想边一起清掉。
+     *
+     * 为什么必须在落盘前做(而不只是投影时做):投影层淘汰只决定「画布上显示哪些」,
+     * memories.json 本身仍在无限增长。实测 99 条/天,默认上限 1200,十来天就撑满;
+     * 一旦撑满,旧逻辑(截断丢最老)又会先扔掉最有价值的早期稳定记忆。
+     *
+     * 与 remove() 的区别:这里是批量、按分数、且**不落盘**(由调用方统一 saveAll 一次),
+     * 避免 1200 次全量 JSON 重写。返回被淘汰的条目 id。
+     */
+    evictToLimit(maxEntries, now = Date.now()) {
+        if (maxEntries <= 0)
+            return [];
+        const all = [...this.memories.values()];
+        if (all.length <= maxEntries)
+            return [];
+        const keep = new Set(all
+            .slice()
+            .sort((a, b) => keepScore(b, now) - keepScore(a, now) || b.createdAt - a.createdAt)
+            .slice(0, maxEntries)
+            .map((m) => m.id));
+        const dropped = [];
+        for (const m of all) {
+            if (keep.has(m.id))
+                continue;
+            this.memories.delete(m.id);
+            delete this.links[m.id];
+            for (const k of Object.keys(this.links)) {
+                delete this.links[k]?.[m.id];
+                if (Object.keys(this.links[k] ?? {}).length === 0)
+                    delete this.links[k];
+            }
+            dropped.push(m.id);
+        }
+        return dropped;
     }
     /** 联想扩散:给一对条目加关联边(weight 累加)。 */
     addLink(a, b, label) {

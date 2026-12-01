@@ -7,7 +7,7 @@ export function parseCommandLine(rawInput) {
         return { sub: 'help', args: [], all: false };
     const parts = trimmed.split(/\s+/);
     const head = (parts[0] ?? '').toLowerCase();
-    const known = ['now', 'list', 'edit', 'forget', 'sources', 'help'];
+    const known = ['now', 'list', 'edit', 'forget', 'normalize', 'sources', 'help'];
     const sub = known.includes(head) ? head : 'unknown';
     const rest = parts.slice(1);
     return { sub, args: rest, all: rest.includes('--all') };
@@ -98,8 +98,8 @@ describeSources) {
     const commandName = cfg.commands.name;
     const disposer = runtime.register({
         name: commandName,
-        description: '管理长期记忆(巩固层): list / now / edit / forget / sources / help',
-        input: { hint: 'list [--all] | now | edit <id> <新内容> | forget <id> | sources | help' },
+        description: '管理长期记忆(巩固层): list / now / edit / forget / normalize / sources / help',
+        input: { hint: 'list [--all] | now | edit <id> <新内容> | forget <id> | normalize | sources | help' },
         handler: async (invocation) => {
             try {
                 // 当前会话 IM 用户:从最近 user 消息提取;桌面/识别不到 → null
@@ -120,7 +120,8 @@ describeSources) {
                             text: `睡眠巩固已执行:处理 pending ${result.pending} 条,` +
                                 `产出 ${result.entries} 条新记忆,${result.decayed} 条进入 dormant,` +
                                 `${result.revived} 条唤醒,${result.superseded} 条被新记忆取代,` +
-                                `${result.reinforced} 次重复观察强化。`,
+                                `${result.reinforced} 次重复观察强化` +
+                                (result.evicted > 0 ? `,${result.evicted} 条超限被淘汰。` : '。'),
                         };
                     }
                     case 'list': {
@@ -177,6 +178,29 @@ describeSources) {
                                 (off.length > 0 ? `\n(${off.length} 个未探测到,未装或没有数据)` : ''),
                         };
                     }
+                    case 'normalize': {
+                        // 手动兜底:自动迁移只在版本号落后时跑一次,万一用户想重来一遍
+                        // (比如怀疑旧版本又写坏了数据),这里给一个显式入口。
+                        const before = consolidated.list();
+                        const dormBefore = before.filter((m) => m.status === 'dormant').length;
+                        const confBefore = before.reduce((s, m) => s + m.confidence, 0) / Math.max(1, before.length);
+                        consolidated.forceNormalize({
+                            confidenceThreshold: cfg.consolidate.confidenceThreshold,
+                            dormantDays: cfg.consolidate.dormantDays,
+                        });
+                        const after = consolidated.list();
+                        const dormAfter = after.filter((m) => m.status === 'dormant').length;
+                        const confAfter = after.reduce((s, m) => s + m.confidence, 0) / Math.max(1, after.length);
+                        return {
+                            kind: 'success',
+                            text: `已按真实证据重算 ${after.length} 条记忆的置信度与命中次数。\n` +
+                                `  平均置信度 ${(confBefore * 100).toFixed(0)}% → ${(confAfter * 100).toFixed(0)}%\n` +
+                                `  dormant ${dormBefore} → ${dormAfter} 条\n` +
+                                (consolidated.lastMigration
+                                    ? `  原库备份: ${consolidated.lastMigration.backup}`
+                                    : '  无需迁移'),
+                        };
+                    }
                     case 'help':
                         return {
                             kind: 'success',
@@ -185,6 +209,7 @@ describeSources) {
                                 `  /${commandName} now                 立即触发一次睡眠巩固\n` +
                                 `  /${commandName} edit <id> <内容>    修正一条记忆\n` +
                                 `  /${commandName} forget <id>         主动删除一条记忆\n` +
+                                `  /${commandName} normalize           按真实证据重算置信度与命中次数\n` +
                                 `  /${commandName} sources             查看各记忆源的探测情况\n` +
                                 `  /${commandName} help                显示本帮助`,
                         };

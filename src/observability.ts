@@ -27,9 +27,12 @@ export interface RebuildLogEntry {
   latencyMs: number;
   /**
    * 注入内容来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建;
-   * raw = 重建被关掉,直接注入检索到的原文碎片。
+   * raw = 重建被关掉,直接注入检索到的原文碎片;
+   * fallback = 重建失败(超时/空回复),退化为原文碎片注入。
+   * raw 与 fallback 的正文形态相同,分开只因成因不同 —— 前者是用户的配置选择,
+   * 后者是运行时的失败降级,统计与排障要能区分。
    */
-  rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+  rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'fallback';
   /** 重建正文是否因超 maxOutputChars 被截断(截断率是「最大长度是否够用」的唯一信号)。 */
   truncated?: boolean;
   /** 是否为超时抢救出的半截结果:内容真实但没写完(与 truncated 是两件事)。 */
@@ -113,7 +116,7 @@ export class RebuildLogger {
     rebuilt: string;
     injection: 'replaced' | 'appended' | 'none';
     latencyMs: number;
-    rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+    rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'fallback';
     truncated?: boolean;
     partial?: boolean;
     error?: string;

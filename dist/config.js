@@ -25,6 +25,7 @@ export const recallRebuildSchema = Schema.object({
         // 预取未命中时的兜底:true = 当轮阻塞式重建(最多等 timeoutMs,但这一轮一定有记忆);
         // false = 跳过本轮注入,只排后台预取(0 等待,但新话题/首轮会空一轮)。
         prefetchFallback: Schema.boolean().default(true),
+        prefetchFallbackTimeoutMs: Schema.number().min(0).max(30000).default(3500),
     }).default({}),
     inject: Schema.object({
         strategy: Schema.union(['replace', 'append']).default('replace'),
@@ -68,6 +69,8 @@ export const recallRebuildSchema = Schema.object({
         confidenceThreshold: Schema.number().min(0.1).max(0.9).default(0.4),
         dormantDays: Schema.number().min(3).max(365).default(30),
         reviveSimilarity: Schema.number().min(0.05).max(0.9).default(0.15),
+        activeMinSimilarity: Schema.number().min(0).max(0.9).default(0.2),
+        maxEntries: Schema.number().min(100).max(3000).default(1200),
         supersedeThreshold: Schema.number().min(0.3).max(0.95).default(0.6),
         reinforceThreshold: Schema.number().min(0.5).max(0.99).default(0.85),
     }).default({}),

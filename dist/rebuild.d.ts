@@ -32,6 +32,16 @@ export type RebuildFailureReason = 'noroute' | 'empty' | 'timeout' | 'error';
 export interface RebuildDiagnostics {
     reason?: RebuildFailureReason;
 }
+/**
+ * 按配置生成重建提示词。
+ *
+ * 篇幅必须跟着 `rebuild.maxOutputChars` 走,不能再写死:以前这里硬编码 400 字,
+ * 而配置上限早已放到 800,结果是模型自己把话说完就停,800 的预算永远用不上,
+ * 截断逻辑长期空转;用户调大上限也没有任何效果(实测注入 p50 453 字、max 600)。
+ * 这里留 10% 余量:模型对字数只有模糊感觉,写到「约 N 字」常常略微超一点,
+ * 留出余量可以让「正常写完」落在上限内,避免末尾被硬切。
+ */
+export declare function buildRebuildSystem(maxOutputChars: number): string;
 /** 从宿主解析默认模型路由(agentDefaultModel 是可选服务,缺失时返回 undefined)。 */
 export declare function resolveModelRoute(ctx: Context): ModelRoute | undefined;
 /**

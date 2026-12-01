@@ -114,7 +114,18 @@ export async function apply(ctx: Context, config: RecallRebuildConfig): Promise<
     ),
     logger,
   );
-  consolidated.load();
+  // 加载时会把旧版本写坏的派生字段(置信度/命中次数)按真实证据重算一次,
+  // 因此要带上用户配置的遗忘参数,而不是用默认值硬算。
+  consolidated.load({
+    confidenceThreshold: config.consolidate.confidenceThreshold,
+    dormantDays: config.consolidate.dormantDays,
+  });
+  if (consolidated.lastMigration) {
+    const mig = consolidated.lastMigration;
+    logger.info(
+      `[recall-rebuild] 巩固层数据已从 v${mig.from} 迁移到 v${mig.to}(${mig.changed} 条)。`,
+    );
+  }
 
   if (store.ok) {
     logger.info(`[recall-rebuild] 已只读挂载记忆库: ${store.label}`);

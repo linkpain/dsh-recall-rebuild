@@ -21,5 +21,25 @@ export declare function autoMemoryRoot(): string;
 export declare function hasAutoMemoryScopes(root: string): boolean;
 /** dsh-auto-memory:<DSH_HOME>/memory 的 `_user/` 与 `--<slug>--/` 目录。 */
 export declare function openAutoMemorySource(logger: LoggerLike, refreshMs?: number): MemoryStore;
-/** @restregular/dsh-memory:~/.dsh/memory-vector/*.jsonl(按 scope 分文件)。 */
-export declare function openVectorJsonlSource(logger: LoggerLike, refreshMs?: number): MemoryStore;
+/**
+ * @restregular/dsh-memory 的正文与向量边车在哪。
+ *
+ * 这里原先只认 `<DSH_HOME>/memory-vector`,但那其实是上游的**运行时/模型安装根**
+ * (installRoot),不是记忆库。上游真正的 `storeDir` 默认是 `.dsh-memory`(相对启动
+ * 目录),里面是 `global.jsonl` 与 `projects/<sha1>.jsonl`,边车 `projects/<sha1>.vec`
+ * 就放在同一层。路径指错的后果不是「读少一点」,而是**整个源探不到** —— 这也解释了
+ * 「整机扫不出一个 .vec」:一半是上游默认不开向量后端,另一半是这里根本没往里看。
+ *
+ * 因此按优先级列出候选根:显式绝对路径的 storeDir 由用户配置决定,这里只覆盖
+ * 「装在默认位置」的情况。顺序按「越可能是真实库」排,取第一个存在且非空的。
+ *
+ * 注意**不能**把 `<DSH_HOME>/.dsh-memory` 当候选:那个目录属于 @furongjun1999/dsh-memory
+ * (灵枢)的 MDCG 库,里面全是 `_audit.jsonl` `_recent.jsonl` 之类的内部日志。按「有没有
+ * jsonl」判存在会把别人的审计日志当记忆读进来 —— 所以判定必须认上游自己的文件形态:
+ * `global.jsonl` 或 `projects/<sha1>.jsonl`,而且 `_` 开头的内部文件一律不算。
+ */
+export declare function vectorStoreRoots(cwd?: string): string[];
+/** 任一候选根下是否有正文 jsonl(供 auto 探测用,不读内容)。 */
+export declare function hasVectorJsonl(cwd?: string): boolean;
+/** @restregular/dsh-memory:storeDir 下的 *.jsonl(按 scope 分文件),向量在 .vec 边车。 */
+export declare function openVectorJsonlSource(logger: LoggerLike, refreshMs?: number, cwd?: string): MemoryStore;
