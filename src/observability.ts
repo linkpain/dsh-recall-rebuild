@@ -25,8 +25,13 @@ export interface RebuildLogEntry {
   rebuiltChars: number;
   injection: 'replaced' | 'appended' | 'none';
   latencyMs: number;
-  /** 重建结果来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建。 */
-  rebuiltFrom?: 'prefetch' | 'inline';
+  /**
+   * 注入内容来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建;
+   * raw = 重建被关掉,直接注入检索到的原文碎片。
+   */
+  rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+  /** 重建正文是否因超 maxOutputChars 被截断(截断率是「最大长度是否够用」的唯一信号)。 */
+  truncated?: boolean;
   error?: string;        // 重建失败/跳过原因
 }
 
@@ -36,6 +41,7 @@ interface Stats {
   rebuilt: number;
   injected: number;
   replaced: number;
+  truncated: number;
   errors: number;
   lastRoundAt: string;
 }
@@ -57,6 +63,7 @@ export class RebuildLogger {
     rebuilt: 0,
     injected: 0,
     replaced: 0,
+    truncated: 0,
     errors: 0,
     lastRoundAt: '',
   };
@@ -102,7 +109,8 @@ export class RebuildLogger {
     rebuilt: string;
     injection: 'replaced' | 'appended' | 'none';
     latencyMs: number;
-    rebuiltFrom?: 'prefetch' | 'inline';
+    rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+    truncated?: boolean;
     error?: string;
     fragments?: string[];
   }): void {
@@ -113,6 +121,7 @@ export class RebuildLogger {
     if (!partial.error && partial.hitCount > 0) this.stats.rebuilt += 1;
     if (partial.injection !== 'none') this.stats.injected += 1;
     if (partial.injection === 'replaced') this.stats.replaced += 1;
+    if (partial.truncated) this.stats.truncated += 1;
     if (partial.error) this.stats.errors += 1;
     this.stats.lastRoundAt = new Date().toISOString();
 
@@ -133,6 +142,7 @@ export class RebuildLogger {
       injection: partial.injection,
       latencyMs: partial.latencyMs,
       ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
+      ...(partial.truncated ? { truncated: true } : {}),
       ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
     };
     try {

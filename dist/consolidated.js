@@ -292,6 +292,154 @@ export function clusterize(items, threshold, maxCluster) {
     }
     return clusters;
 }
+/** 口头引述框架:「用户说他……」「用户提到……」说的是「怎么说的」,不是「说的什么」。 */
+const SPEECH_OPENERS = new Set(['说', '讲', '问', '答', '称', '喊']);
+/**
+ * 模板开头词:它们是「句式」而不是「话题」,不剥掉的话所有条目都会挤在「用户倾向」上。
+ *
+ * 表里全是实测出现频率最高的几个(「用户倾向」25 条、「用户维护」19、「用户希望」16、
+ * 「用户偏好」12、「用户要求」14)—— 这些词本身不携带话题,真正的主题从它们之后才开始。
+ * 顺序有意从长到短:先匹配「经常/总是」这类双字词,避免被单字词抢先切错。
+ */
+const TEMPLATE_OPENERS = [
+    '倾向', '习惯', '希望', '偏好', '要求', '正在', '经常', '通常', '偶尔', '总是',
+    '打算', '计划', '喜欢', '想要', '目前', '最近', '一般', '每天',
+];
+/**
+ * 取「主题前缀」:剥掉主语「用户」与模板开头词后,真正话题的前 4 个字。
+ *
+ * 这样取而不是直接拿前 4 个字的原因(实测):生产库里 99 条记忆只共享 7 个裸前缀,
+ * 而裸前缀是「用户倾向」「用户维护」这种**句式**,按它合并会把「倾向早睡」和
+ * 「倾向咖啡因敏感」揉进一次 LLM 调用,抽象出一条谁都不是的含混记忆。
+ * 剥掉模板词后,「早睡早起」与「咖啡因敏感」前缀不同、不会被合并;而
+ * 「维护 dotfiles 仓库」与「维护 dotfiles 配置」前缀同为「dotf」、正确合并。
+ *
+ * 引述框架(「用户说他……」)无法判断话题,直接返回空串表示「不可用于合并」——
+ * 宁可少合并,也不要把不相干的话题揉在一起。剥完不足 4 字同样返回空串。
+ */
+export function topicPrefix(content, n = 4) {
+    let t = (content ?? '').replace(/\s+/g, '');
+    if (!t)
+        return '';
+    if (t.startsWith('用户'))
+        t = t.slice(2);
+    if (SPEECH_OPENERS.has(t[0] ?? ''))
+        return '';
+    // 最多剥两层(「用户»倾向»…」/「用户»经常»…」),再多就是在删正文了
+    for (let i = 0; i < 2; i++) {
+        const hit = TEMPLATE_OPENERS.find((w) => t.startsWith(w));
+        // 剥完至少要留下一个完整的 4 字话题,否则说明整条就是个套话
+        if (!hit || t.length - hit.length < n)
+            break;
+        t = t.slice(hit.length);
+    }
+    if (SPEECH_OPENERS.has(t[0] ?? ''))
+        return '';
+    return t.length < n ? '' : t.slice(0, n);
+}
+/** 两条内容是否共享主题前缀(供测试与调用方判断)。 */
+export function sharedPrefix(a, b, n = 4) {
+    const x = topicPrefix(a, n);
+    return x !== '' && x === topicPrefix(b, n);
+}
+/**
+ * 同前缀聚类合并(5.3)。
+ *
+ * 为什么不能只靠 similarity:tokenize 用 2-gram 且把「用户」当停用词,于是
+ * 「用户倾向早睡」与「用户倾向咖啡因敏感」只剩「倾向」一个共同 token,Jaccard 远
+ * 低于 clusterThreshold(0.25)—— 它们各自成簇、各调一次 LLM、各产一条 50 字短句。
+ * 实测 325 条里有 99 条只共享 7 个前缀(「用户倾向」25、「用户维护」19 …),
+ * 这正是「数量膨胀、信息稀释」的来源。
+ *
+ * 所以这里补一条与相似度正交的判据:前缀相同即视为同一主题,只要该前缀下的簇数
+ * 达到 minCount 就并成一簇,交给同一次 LLM 抽象(配合 prompt 的「同主题合并」要求)。
+ * minCount 是防误伤的下限:两个同前缀的簇很可能只是措辞巧合,不值得为它放宽。
+ *
+ * 返回新的簇数组;合并后的簇落在原顺序首次出现的位置,maxCluster 是硬上限。
+ */
+export function mergePrefixClusters(clusters, items, minCount, maxCluster) {
+    if (minCount <= 0 || clusters.length < 2)
+        return clusters;
+    const byId = new Map(items.map((i) => [i.id, i.content]));
+    const slots = [];
+    for (let gi = 0; gi < clusters.length; gi++) {
+        const g = clusters[gi] ?? [];
+        // 一个簇的代表 = 首条碎片;簇内本来就同主题,不必逐条比前缀
+        const head = byId.get(g[0] ?? '');
+        if (!head)
+            continue;
+        const prefix = topicPrefix(head);
+        // 空前缀 = 引述框架开头或过短,不参与合并(见 topicPrefix 的说明)
+        if (!prefix)
+            continue;
+        const slot = slots.find((s) => s.prefix === prefix);
+        if (slot)
+            slot.groups.push(gi);
+        else
+            slots.push({ prefix, groups: [gi] });
+    }
+    const absorbed = new Set();
+    const out = [];
+    for (let gi = 0; gi < clusters.length; gi++) {
+        if (absorbed.has(gi))
+            continue;
+        const g = clusters[gi] ?? [];
+        const head = byId.get(g[0] ?? '');
+        const prefix = head ? topicPrefix(head) : '';
+        const slot = prefix ? slots.find((s) => s.prefix === prefix) : undefined;
+        const ids = slot && slot.groups.length >= minCount ? slot.groups : [gi];
+        if (ids.length === 1) {
+            out.push(g);
+            continue;
+        }
+        const merged = [];
+        for (const j of ids) {
+            for (const id of clusters[j] ?? []) {
+                if (merged.length >= maxCluster)
+                    break;
+                merged.push(id);
+            }
+            absorbed.add(j);
+        }
+        out.push(merged);
+    }
+    return out;
+}
+/**
+ * 语义近似连边(6.1):给定一批「刚被观察到的」条目,在已有条目里找语义最近的几条补边。
+ *
+ * 为什么需要:生产链路只在**同轮产出**之间连边,跨轮、跨主题的关联永远建立不起来 ——
+ * 实测 325 条里 150 条(46%)是孤立节点,「联想扩散」对近一半记忆完全不生效。
+ * 这里按相似度补跨轮边,让「上周提过的偏好」和「今天的同类偏好」连得上。
+ *
+ * 返回 [a, b, weight] 三元组,weight 直接取相似度(0.35–1):边权不再恒为 1,
+ * 越像的一对连得越紧密,衰减后仍能压过偶然共现。
+ */
+export function pickSemanticLinks(observed, candidates, threshold, maxPerItem) {
+    if (threshold <= 0 || observed.length === 0 || candidates.length === 0)
+        return [];
+    const self = new Set(observed.map((o) => o.id));
+    const pairs = [];
+    for (const o of observed) {
+        const scored = [];
+        for (const c of candidates) {
+            if (c.id === o.id || self.has(c.id))
+                continue;
+            if (c.status === 'superseded')
+                continue;
+            // 同一用户才连边:跨用户的相似内容只是说法巧合,连上会污染隔离
+            if (c.userKey !== o.userKey)
+                continue;
+            const sim = similarity(o.content, c.content);
+            if (sim >= threshold)
+                scored.push({ id: c.id, sim });
+        }
+        scored.sort((a, b) => b.sim - a.sim);
+        for (const s of scored.slice(0, maxPerItem))
+            pairs.push([o.id, s.id, s.sim]);
+    }
+    return pairs;
+}
 /** 边权半衰期:30 天掉一半,与 dormantDays 同量级(联想也该随记忆一起变淡)。 */
 export const LINK_HALF_LIFE_DAYS = 30;
 /**
@@ -308,16 +456,54 @@ export function effectiveWeight(edge, now) {
 const PIN_TOUCH_COUNT = 3;
 /**
  * 每次命中给置信度的增量:让「越用越稳」有真实梯度,而不是只靠 touchCount 硬扛。
- * 0.05 是权衡:一条 0.35 的脆弱条目被稳定命中 1 次就过默认阈值(0.40),
- * 但要 12 次才封顶(0.95),不会因为一次偶然命中就变成「铁证」。
+ *
+ * 取 0.02 而不是 0.05(实测教训):0.05 时从 0.85 起命中 2 次就封顶 0.95,生产库
+ * 325 条里 241 条(74%)顶在同一个数字 —— 置信度作为「稳定性信号」对绝大多数条目
+ * 完全失去区分能力,遗忘机制只对最初就低分的少数条目生效。
+ * 现在 0.35 起要连续命中 30 次才爬到 0.95,「命中次数」能真正拉开条目之间的差距。
+ * 代价是脆弱条目爬到过线(0.40)需要 3 次命中而不是 1 次 —— 这正是想要的:
+ * 一次偶然命中不该把临时观察到的东西变成长期记忆。
  */
-export const TOUCH_CONFIDENCE_GAIN = 0.05;
+export const TOUCH_CONFIDENCE_GAIN = 0.02;
 /**
  * 每次「重复观察」给置信度的增量。
  * 高于召回命中的 TOUCH_CONFIDENCE_GAIN(0.05):用户又亲口说了一遍同一件事,
  * 比「检索系统又匹配到它」是更强的证据;但仍需多次才能从脆弱(0.35)爬到 0.95 封顶。
  */
 export const REINFORCE_CONFIDENCE_GAIN = 0.1;
+/** 顶格线:touch 的上限就是它,达到即视为「这个信号对这条已经没有分辨力」。 */
+export const SATURATION_CEILING = 0.95;
+/**
+ * 顶格比例的上限。超过就说明置信度又一次退化成常数了。
+ *
+ * 为什么是 0.3 而不是更高:0.02 的单次增益下,一条从 0.35 起步的记忆要连续命中 30 次
+ * 才摸到 0.95 —— 正常使用里能顶格的只该是少数被反复验证的条目。如果三成以上都顶格,
+ * 多半是增益又调大了、或者加固路径在无差别 touch,两者都会让遗忘机制整体失效。
+ */
+export const SATURATION_MAX_RATIO = 0.3;
+/**
+ * 算置信度分布。存在的意义是让「信号饱和」这件事有个可断言的数:
+ * 生产库曾经 325 条里 241 条(74%)顶在 0.95,而当时没有任何指标会因此报警。
+ */
+export function confidenceStats(memories, ceiling = SATURATION_CEILING) {
+    const values = memories.map((m) => m.confidence).filter((v) => Number.isFinite(v));
+    if (values.length === 0)
+        return { count: 0, saturated: 0, ratio: 0, median: 0, min: 0, max: 0 };
+    const sorted = [...values].sort((a, b) => a - b);
+    const saturated = values.filter((v) => v >= ceiling).length;
+    return {
+        count: values.length,
+        saturated,
+        ratio: saturated / values.length,
+        // 偶数个取中间两个的均值:像 [0.4,0.5,0.95,0.95] 这种双峰分布,
+        // 直接取 sorted[n/2] 会报 0.95,把「一半条目其实很低」这个事实盖掉。
+        median: sorted.length % 2 === 1
+            ? (sorted[(sorted.length - 1) / 2] ?? 0)
+            : ((sorted[sorted.length / 2 - 1] ?? 0) + (sorted[sorted.length / 2] ?? 0)) / 2,
+        min: sorted[0] ?? 0,
+        max: sorted[sorted.length - 1] ?? 0,
+    };
+}
 /**
  * 遗忘判定:置信度过低 **且** 长期未命中 → dormant。
  *
@@ -596,6 +782,37 @@ export class ConsolidatedStore {
             }
             else {
                 this.links[a][b] = { weight: 1, label, at: now };
+            }
+            changed += 1;
+        }
+        if (changed > 0)
+            this.writeJson(this.files.links, this.links);
+    }
+    /**
+     * 批量加**带权**边(语义近似连边用,6.1/6.2)。
+     *
+     * 与 addLinks 的区别:那里的 +1 表示「又共现了一次」,强度只有次数一个维度;
+     * 这里按相似度累加(0–1),于是「几乎一样的两条」连一次就比「勉强沾边的一对」
+     * 连三次更紧 —— 生产数据里边权恒为 1 正是因为它只有共现这一个来源。
+     * 权重仍会被 effectiveWeight 的半衰期衰减,不会因为一次高相似就永久压倒一切。
+     */
+    addWeightedLinks(pairs, label, now = Date.now()) {
+        let changed = 0;
+        for (const [a, b, w] of pairs) {
+            if (!a || !b || a === b)
+                continue;
+            const delta = Number.isFinite(w) && w > 0 ? w : 0;
+            if (delta <= 0)
+                continue;
+            if (!this.links[a])
+                this.links[a] = {};
+            const edge = this.links[a][b];
+            if (edge) {
+                edge.weight += delta;
+                edge.at = now;
+            }
+            else {
+                this.links[a][b] = { weight: delta, label, at: now };
             }
             changed += 1;
         }

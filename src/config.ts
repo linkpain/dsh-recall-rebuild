@@ -9,7 +9,11 @@ import Schema from '@deepseek-ai/schemastery';
 
 /** 重建式回忆引擎选项。 */
 export interface RebuildOptions {
-  /** 重建总开关;false = 退化为原文检索注入(仍走本插件的检索与注入)。 */
+  /**
+   * 重建总开关。false = 跳过 LLM 重建,**只关重建**,检索/巩固/原文注入照旧:
+   * 直接把检索到的碎片原文拼成注入消息(与重建注入同一条链路、同一位置)。
+   * 关掉它不会让插件静默 —— 只是把「生成式回忆」降级为「原文回忆」。
+   */
   enabled: boolean;
   /** 每轮检索的记忆条数。 */
   maxResults: number;
@@ -23,13 +27,24 @@ export interface RebuildOptions {
   temperature: number;
   /** 重建调用输出 token 上限。 */
   maxTokens: number;
-  /** 重建总超时(ms);超时跳过本轮,绝不阻塞对话。 */
+  /**
+   * 重建总超时(ms)。
+   *
+   * 实测(72 轮真实日志)阻塞式重建 p50 6.4s、p10 4.9s —— 默认值必须覆盖这个量级,
+   * 否则「本来能成功」的重建会被自己掐断(旧的 2800 让 41/41 次重建全部超时)。
+   * 超时后当轮跳过注入,但仍会把重建留给下一轮预取,绝不阻塞对话。
+   */
   timeoutMs: number;
   /**
    * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
    * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
    */
   prefetch: boolean;
+  /**
+   * 预取未命中(精确键与近似键都没有)时是否降级为当轮阻塞式重建。
+   * true = 宁可等一次也不让这一轮没有记忆;false = 坚持 0 等待,空轮等下一轮预取。
+   */
+  prefetchFallback: boolean;
 }
 
 /** 注入策略与预算。 */
@@ -141,6 +156,19 @@ export interface ConsolidateOptions {
   clusterThreshold: number;
   /** 单簇最多碎片条数。 */
   maxCluster: number;
+  /**
+   * 同前缀簇的合并门槛:同一主题前缀(首 4 字)下有多少个簇时才合并。
+   * 2 表示「只要有两个簇同前缀就并」;设 0 关闭同前缀合并。
+   */
+  mergePrefixMin: number;
+  /**
+   * 语义近似补边阈值(Jaccard):巩固产出与**已有**条目相似度 ≥ 该值时补一条带权联想边。
+   * 0 关闭跨轮补边。取 0.2 与 clusterThreshold(0.25)接近 —— 补边是「同一话题」,
+   * 门槛略松于聚类是对的:多连一条边只是多一个扩散入口,不新建条目。
+   */
+  semanticLinkThreshold: number;
+  /** 每条新条目最多补几条跨轮边(防止热点条目被连成星形,扩散时淹没一切)。 */
+  semanticLinkMax: number;
   /** 单条巩固输出字符上限。 */
   maxOutputChars: number;
   /** 巩固调用温度(巩固要稳,默认低于重建)。 */
@@ -232,11 +260,14 @@ export const recallRebuildSchema = Schema.object({
     maxResults: Schema.number().min(1).max(20).default(5),
     maxMemoryChars: Schema.number().min(50).max(2000).default(400),
     maxTotalChars: Schema.number().min(200).max(8000).default(2000),
-    maxOutputChars: Schema.number().min(40).max(4000).default(600),
+    maxOutputChars: Schema.number().min(40).max(4000).default(800),
     temperature: Schema.number().min(0).max(1.5).default(0.7),
     maxTokens: Schema.number().min(64).max(4096).default(1024),
-    timeoutMs: Schema.number().min(500).max(30000).default(2800),
+    timeoutMs: Schema.number().min(500).max(30000).default(8000),
     prefetch: Schema.boolean().default(true),
+    // 预取未命中时的兜底:true = 当轮阻塞式重建(最多等 timeoutMs,但这一轮一定有记忆);
+    // false = 跳过本轮注入,只排后台预取(0 等待,但新话题/首轮会空一轮)。
+    prefetchFallback: Schema.boolean().default(true),
   }).default({}),
   inject: Schema.object({
     strategy: Schema.union(['replace', 'append']).default('replace'),
@@ -262,12 +293,17 @@ export const recallRebuildSchema = Schema.object({
   consolidate: Schema.object({
     enabled: Schema.boolean().default(true),
     dir: Schema.string().default(''),
-    minFragments: Schema.number().min(5).max(200).default(20),
-    minIntervalMs: Schema.number().min(60000).max(86400000 * 7).default(21600000),
+    // 巩固一次要花的碎片数:抬高到 40 + 间隔 8 小时,是为了压住产出速率
+    // (实测 20/6h 的组合跑出 114 条/天,8 天就撞 sea.maxNodes 上限,且 p50 只有 50 字)。
+    minFragments: Schema.number().min(5).max(200).default(40),
+    minIntervalMs: Schema.number().min(60000).max(86400000 * 7).default(28800000),
     checkIntervalMs: Schema.number().min(60000).max(86400000).default(3600000),
     maxFragmentsPerRun: Schema.number().min(10).max(200).default(50),
     clusterThreshold: Schema.number().min(0.05).max(0.9).default(0.25),
     maxCluster: Schema.number().min(2).max(20).default(8),
+    mergePrefixMin: Schema.number().min(0).max(20).default(2),
+    semanticLinkThreshold: Schema.number().min(0).max(0.9).default(0.2),
+    semanticLinkMax: Schema.number().min(1).max(10).default(3),
     maxOutputChars: Schema.number().min(40).max(2000).default(400),
     temperature: Schema.number().min(0).max(1.5).default(0.4),
     maxTokens: Schema.number().min(64).max(4096).default(1024),

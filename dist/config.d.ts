@@ -8,7 +8,11 @@
 import Schema from '@deepseek-ai/schemastery';
 /** 重建式回忆引擎选项。 */
 export interface RebuildOptions {
-    /** 重建总开关;false = 退化为原文检索注入(仍走本插件的检索与注入)。 */
+    /**
+     * 重建总开关。false = 跳过 LLM 重建,**只关重建**,检索/巩固/原文注入照旧:
+     * 直接把检索到的碎片原文拼成注入消息(与重建注入同一条链路、同一位置)。
+     * 关掉它不会让插件静默 —— 只是把「生成式回忆」降级为「原文回忆」。
+     */
     enabled: boolean;
     /** 每轮检索的记忆条数。 */
     maxResults: number;
@@ -22,13 +26,24 @@ export interface RebuildOptions {
     temperature: number;
     /** 重建调用输出 token 上限。 */
     maxTokens: number;
-    /** 重建总超时(ms);超时跳过本轮,绝不阻塞对话。 */
+    /**
+     * 重建总超时(ms)。
+     *
+     * 实测(72 轮真实日志)阻塞式重建 p50 6.4s、p10 4.9s —— 默认值必须覆盖这个量级,
+     * 否则「本来能成功」的重建会被自己掐断(旧的 2800 让 41/41 次重建全部超时)。
+     * 超时后当轮跳过注入,但仍会把重建留给下一轮预取,绝不阻塞对话。
+     */
     timeoutMs: number;
     /**
      * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
      * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
      */
     prefetch: boolean;
+    /**
+     * 预取未命中(精确键与近似键都没有)时是否降级为当轮阻塞式重建。
+     * true = 宁可等一次也不让这一轮没有记忆;false = 坚持 0 等待,空轮等下一轮预取。
+     */
+    prefetchFallback: boolean;
 }
 /** 注入策略与预算。 */
 export interface InjectOptions {
@@ -133,6 +148,19 @@ export interface ConsolidateOptions {
     clusterThreshold: number;
     /** 单簇最多碎片条数。 */
     maxCluster: number;
+    /**
+     * 同前缀簇的合并门槛:同一主题前缀(首 4 字)下有多少个簇时才合并。
+     * 2 表示「只要有两个簇同前缀就并」;设 0 关闭同前缀合并。
+     */
+    mergePrefixMin: number;
+    /**
+     * 语义近似补边阈值(Jaccard):巩固产出与**已有**条目相似度 ≥ 该值时补一条带权联想边。
+     * 0 关闭跨轮补边。取 0.2 与 clusterThreshold(0.25)接近 —— 补边是「同一话题」,
+     * 门槛略松于聚类是对的:多连一条边只是多一个扩散入口,不新建条目。
+     */
+    semanticLinkThreshold: number;
+    /** 每条新条目最多补几条跨轮边(防止热点条目被连成星形,扩散时淹没一切)。 */
+    semanticLinkMax: number;
     /** 单条巩固输出字符上限。 */
     maxOutputChars: number;
     /** 巩固调用温度(巩固要稳,默认低于重建)。 */
@@ -226,6 +254,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
+        prefetchFallback: Schema<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -236,6 +265,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
+        prefetchFallback: Schema<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;
@@ -284,6 +314,9 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxFragmentsPerRun: Schema<number, number, "defined">;
         clusterThreshold: Schema<number, number, "defined">;
         maxCluster: Schema<number, number, "defined">;
+        mergePrefixMin: Schema<number, number, "defined">;
+        semanticLinkThreshold: Schema<number, number, "defined">;
+        semanticLinkMax: Schema<number, number, "defined">;
         maxOutputChars: Schema<number, number, "defined">;
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
@@ -302,6 +335,9 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxFragmentsPerRun: Schema<number, number, "defined">;
         clusterThreshold: Schema<number, number, "defined">;
         maxCluster: Schema<number, number, "defined">;
+        mergePrefixMin: Schema<number, number, "defined">;
+        semanticLinkThreshold: Schema<number, number, "defined">;
+        semanticLinkMax: Schema<number, number, "defined">;
         maxOutputChars: Schema<number, number, "defined">;
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
@@ -355,6 +391,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
+        prefetchFallback: Schema<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxResults: Schema<number, number, "defined">;
@@ -365,6 +402,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
+        prefetchFallback: Schema<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
         strategy: Schema<"replace" | "append", "replace" | "append", "defined">;
@@ -413,6 +451,9 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxFragmentsPerRun: Schema<number, number, "defined">;
         clusterThreshold: Schema<number, number, "defined">;
         maxCluster: Schema<number, number, "defined">;
+        mergePrefixMin: Schema<number, number, "defined">;
+        semanticLinkThreshold: Schema<number, number, "defined">;
+        semanticLinkMax: Schema<number, number, "defined">;
         maxOutputChars: Schema<number, number, "defined">;
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
@@ -431,6 +472,9 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxFragmentsPerRun: Schema<number, number, "defined">;
         clusterThreshold: Schema<number, number, "defined">;
         maxCluster: Schema<number, number, "defined">;
+        mergePrefixMin: Schema<number, number, "defined">;
+        semanticLinkThreshold: Schema<number, number, "defined">;
+        semanticLinkMax: Schema<number, number, "defined">;
         maxOutputChars: Schema<number, number, "defined">;
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;

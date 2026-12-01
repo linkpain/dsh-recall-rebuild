@@ -15,11 +15,25 @@ export interface RebuildResult {
   text: string;
   /** 依据的记忆来源 id(用于注入标注)。 */
   sourceIds: string[];
+  /** 是否因超 maxOutputChars 被截断(日志据此统计截断率,正文已带引流后缀)。 */
+  truncated?: boolean;
 }
 
 export interface ModelRoute {
   provider: string;
   model: string;
+}
+
+/**
+ * 重建失败的四个原因。为什么要把它们分开:预取 miss 的日志原来只有一句「未命中」,
+ * 而「没排上」「排队了但超时」「跑完了但模型返回空」是完全不同的问题 ——
+ * 超时要去调 timeoutMs,返回空要去查 prompt,查不出原因就只能瞎猜。
+ * 调用方传一个空对象进去,失败时由 rebuildMemory 填。
+ */
+export type RebuildFailureReason = 'noroute' | 'empty' | 'timeout' | 'error';
+
+export interface RebuildDiagnostics {
+  reason?: RebuildFailureReason;
 }
 
 /** 超预算截断时追加的引流后缀(见 rebuildMemory 里的截断处)。 */
@@ -34,7 +48,8 @@ const REBUILD_SYSTEM = `你是长期记忆重建器,服务于一位用户的日�
 1. 只使用碎片中确实存在的信息;严禁编造碎片中没有的事实、日期、人物、地点或情绪。
 2. 保留时间感、场景感、人物关系与情绪基调;若碎片不含情绪,不要硬加。
 3. 用自然口语陈述,像一段回忆,不要列条目、不要用"记忆碎片""检索结果""根据记录"等字眼。
-4. 只输出回忆片段正文本身,不要解释、不要总结、不要开场白。`;
+4. 只输出回忆片段正文本身,不要解释、不要总结、不要开场白。
+5. 篇幅控制在 400 字以内;碎片之间若讲的是同一件事,合并成一处说,不要重复陈述。`;
 
 /** 从宿主解析默认模型路由(agentDefaultModel 是可选服务,缺失时返回 undefined)。 */
 export function resolveModelRoute(ctx: Context): ModelRoute | undefined {
@@ -111,33 +126,47 @@ export async function rebuildMemory(
   opts: RebuildOptions,
   signal: AbortSignal | undefined,
   logger: LoggerLike,
+  diag?: RebuildDiagnostics,
 ): Promise<RebuildResult | undefined> {
   if (!opts.enabled || memories.length === 0) return undefined;
   const route = resolveModelRoute(ctx);
   if (!route) {
     logger.debug?.('[recall-rebuild] 未解析到默认模型路由,本轮跳过重建');
+    if (diag) diag.reason = 'noroute';
     return undefined;
   }
   const frags = buildFragments(memories, opts);
-  if (frags.length === 0) return undefined;
+  if (frags.length === 0) {
+    if (diag) diag.reason = 'empty';
+    return undefined;
+  }
   const user = `当前对话主题:\n${query}\n\n检索到的记忆碎片:\n${frags.join('\n')}`;
 
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => ac.abort(), opts.timeoutMs);
+  // 自己掐的表要留痕:catch 里分不清「超时」和「调用报错」的话,日志就没法自证。
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, opts.timeoutMs);
   try {
     const text = await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal);
     const raw = (text ?? '').trim();
-    if (!raw) return undefined;
+    if (!raw) {
+      if (diag) diag.reason = timedOut ? 'timeout' : 'empty';
+      return undefined;
+    }
     // 截断要「引流」而不是「损失」:告诉调用方后面还有,以及去哪看全文。
     // 硬 slice 会让模型以为记忆本身就这么短,反而更容易编造缺失的细节。
-    const trimmed =
-      raw.length > opts.maxOutputChars
-        ? `${raw.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
-        : raw;
-    return { text: trimmed, sourceIds: memories.map((m) => m.id) };
+    const truncated = raw.length > opts.maxOutputChars;
+    const trimmed = truncated
+      ? `${raw.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
+      : raw;
+    return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated };
   } catch (err) {
+    if (diag) diag.reason = timedOut ? 'timeout' : 'error';
     logger.warn(`[recall-rebuild] 重建调用失败(跳过本轮): ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   } finally {

@@ -111,8 +111,8 @@ dsh plugin --profile <你的配置文件名> add dsh-recall-rebuild
     enabled: true
     rebuild:
       maxResults: 5
-      maxOutputChars: 600
-      timeoutMs: 2800
+      maxOutputChars: 800
+      timeoutMs: 8000
     inject:
       strategy: replace   # replace = 批次内已有本插件注入时原位替换; append = 一律追加(两者都只动末尾)
     sea:
@@ -167,15 +167,16 @@ flowchart LR
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | 重建式回忆开关;`false` 退化为原文检索注入 |
+| `enabled` | `true` | 重建式回忆开关;`false` 只关掉 LLM 重建,检索/巩固/原文注入照旧(不再复述旧输出) |
 | `maxResults` | `5` | 每轮检索条数 |
 | `maxMemoryChars` | `400` | 单条记忆进重建 prompt 的字符上限 |
 | `maxTotalChars` | `2000` | 重建 prompt 记忆总量上限 |
-| `maxOutputChars` | `600` | 重建片段输出上限 |
+| `maxOutputChars` | `800` | 重建片段输出上限(旧值 600 时有 32% 的注入正好被截断) |
 | `temperature` | `0.7` | 重建调用温度 |
 | `maxTokens` | `1024` | 重建调用输出 token 上限 |
-| `timeoutMs` | `2800` | 重建总超时;超时跳过本轮。实测重建 p50 6.9s、15/43 轮顶到 8s 上限,而降超时只影响「本来也来不及」的那部分 |
-| `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。代价是记忆滞后一轮;`false` = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM) |
+| `timeoutMs` | `8000` | 重建总超时。实测 72 轮阻塞式重建 p50 **6.4s**、p10 4.9s —— 旧的 2800 会让 41/41 次重建**全部**超时,等于注入恒为 0。8s 是「覆盖到 p90 但仍在可接受等待内」的折中 |
+| `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。命中时零等待;未命中时按 `prefetchFallback` 决定是否当轮补做 |
+| `prefetchFallback` | `true` | 预取未命中时是否**当轮阻塞补做一次重建**。`true` = 宁可这一轮多等几秒也要有记忆(`prefetch` 因此不会把注入率打下来);`false` = 未命中就跳过本轮注入,严格零等待 |
 
 ### 注入 `inject.` / 查询 `query.`
 
@@ -211,12 +212,15 @@ flowchart LR
 | --- | --- | --- |
 | `enabled` | `true` | 睡眠巩固总开关 |
 | `dir` | `''` | 巩固层目录;空 = `<DSH_HOME>/recall-rebuild/consolidated` |
-| `minFragments` | `20` | 待巩固碎片累积多少条触发一次 |
-| `minIntervalMs` | `21600000` | 距上次巩固最短间隔(6h) |
+| `minFragments` | `40` | 待巩固碎片累积多少条触发一次。实测产出 114 条/天,旧值 20 太容易触发,8 天就会撞上 `sea.maxNodes` |
+| `minIntervalMs` | `28800000` | 距上次巩固最短间隔(8h) |
 | `checkIntervalMs` | `3600000` | 定时检查间隔(1h) |
 | `maxFragmentsPerRun` | `50` | 单次巩固最多处理碎片数 |
 | `clusterThreshold` | `0.25` | 聚类相似度阈值(同主题碎片 ≥ 阈值归为一簇) |
 | `maxCluster` | `8` | 单簇最多碎片数 |
+| `mergePrefixMin` | `2` | 同前缀簇合并门槛:剥掉「用户倾向/习惯/希望…」这类模板词后话题前缀相同的簇,达到这个数量就合并;`0` 关闭 |
+| `semanticLinkThreshold` | `0.2` | 跨轮语义补边的相似度门槛(新记忆连到已有记忆);`0` 关闭。略松于 `clusterThreshold`,因为跨轮连接本就该宽一点 |
+| `semanticLinkMax` | `3` | 每条新记忆最多补几条语义边(防止热点条目连成星形) |
 | `maxOutputChars` | `400` | 单条巩固输出字符上限 |
 | `temperature` | `0.4` | 巩固调用温度(低于重建,求稳) |
 | `maxTokens` | `1024` | 巩固调用输出 token 上限 |
@@ -239,7 +243,7 @@ flowchart LR
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 面板总开关;`false` = 不挂载 `/recall-rebuild/sea/` 路由 |
-| `maxNodes` | `1200` | 最多渲染多少个节点(超出时**丢最老的**)。实测 900 条以内 2D 稳定 60fps;再多靠 3D 的按帧降级兜底(先减边、再只画点) |
+| `maxNodes` | `1200` | 最多渲染多少个节点(超出时按 `keepScore` 淘汰**置信度低 × 命中少 × 更老**的那些,不再单纯丢最老的)。实测 900 条以内 2D 稳定 60fps;再多靠 3D 的按帧降级兜底(先减边、再只画点) |
 | `source` | `raw` | 默认数据源:`raw` = 底层记忆库(开箱即见),`consolidated` = 巩固后的稳定条目 |
 | `rawLinkThreshold` | `0.12` | 原始层连边阈值:两条记忆的字符 n-gram 余弦超过它才连线(越低线越密) |
 | `view` | `2d` | 默认视角:`2d` = 正面脑图,`3d` = 可 360° 拖动的立体点云。**面板里切过之后以本地记忆为准** |
@@ -444,7 +448,10 @@ flowchart LR
 - [x] 修 3D 在真实宿主里首帧抛 `ReferenceError: FISSURE is not defined`(渲染器漏 import,静态检查与 2D 截图都发现不了)+ verify 增加「模块导入完整性」守卫 —— v0.1.23;
 - [x] 识海 17 源配色分组(11 类 → 22 类,按色族区分,图例只显示前 7 类、其余合并)—— v0.1.24;
 - [x] 稠密向量通道(读上游插件自己算好的 `.vec` 边车做邻居扩展;不引入模型、不联网、零依赖);
-- [x] 性能与延迟(识海原始层连线改扁平稀疏余弦,1200 条 8.0s → 0.24s;重建移出 `agent/pre-step` 改下一轮预取,`timeoutMs` 8000 → 2800;修原始层「先取最老 N 条再挑最新」的双截断)—— v0.1.25;
+- [x] 性能与延迟(识海原始层连线改扁平稀疏余弦,1200 条 8.0s → 0.24s;重建移出 `agent/pre-step` 改下一轮预取;修原始层「先取最老 N 条再挑最新」的双截断)—— v0.1.25;
+- [x] 修 v0.1.25 的注入率回退:预取未命中时降级为当轮阻塞重建(`rebuild.prefetchFallback`),`timeoutMs` 2800 → 8000(实测 p50 6.4s,2800 让全部重建超时),预取 TTL 10 → 30 分钟 + 相似 id 集合的近似命中 —— v0.1.26;
+- [x] 修 `rebuild.enabled=false` 的语义(原实现整段跳过,连巩固与检索都不再发生;现只降级为原文注入)、检索 query 过滤工具输出污染(`[tool/...]`/`[event/...]`/`[dsh-...]` 前缀)—— v0.1.26;
+- [x] 巩固层可信度:命中抬升 0.05 → 0.02(原值让 74% 的记忆顶在 0.95 上限)、同前缀簇合并、跨轮语义补边、容量淘汰按 keepScore 而非纯时间 —— v0.1.26;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)
@@ -452,7 +459,7 @@ flowchart LR
 1. **只增强召回/呈现层**:底层库捕获了什么,重建就基于什么;库缺字段(如没有情绪标注)时,重建不会凭空造出它。
 2. **用户隔离是观察式启发式,非底层强隔离**:底层记忆库(prime 等)没有 IM 用户字段,本插件靠「谁在会话中命中过这条记忆,它就归谁」建立归属。因此:`auto` 模式防得住「已明确归属他人」的记忆,防不住「从未被命中过的无主记忆」(它们默认可见,命中后归位);`strict` 模式从零记忆起步,聊过的话题才开始归位。需要强隐私隔离且不介意冷启动时用 `strict`。
 3. **用户识别依赖桥接插件约定**:优先解析 `<dsh_im_source>` JSON(senderId/chatId/threadId/botId),兜底常见字段(senderId/userId/openid/fromUser);不同桥接字段不同时用 `user.sourceTagPattern` 覆盖。识别不到用户(桌面会话)时不做隔离。
-4. **幻觉受控但非零**:重建 prompt 明确禁止编造碎片外事实,但 LLM 仍有漂移概率;注入标注记忆依据 id 便于审计。需要强事实的场景可关掉重建(`rebuild.enabled=false`)。
+4. **幻觉受控但非零**:重建 prompt 明确禁止编造碎片外事实,但 LLM 仍有漂移概率;注入标注记忆依据 id 便于审计。需要强事实的场景可关掉重建(`rebuild.enabled=false`)——那时注入的是检索到的原文碎片,不再经过 LLM 改写。
 5. **token 消耗**:每轮召回命中即产生一次重建调用(通常百级 token),由宿主模型路由计费;巩固只在空闲且碎片达标时发生,每次几十~几百 token。
 6. **日志零成本但非自动诊断**:日志只记录事实(碎片/重建/耗时/跳过原因),不做好坏判定;用户可对比判断,或切换 `inject.strategy=append` 运行时对比。按天日志由 `observability.retainDays`(默认 30 天)兜住磁盘,只删自己命名的 `recall-YYYY-MM-DD.log`。
 7. **非 prime 源的可见性有延迟**:16 个非 prime 源把条目读进内存换检索速度,新写入的记忆最多 `sourceRefreshMs`(默认 60s)后才召回得到;重读失败或读到空时沿用旧快照(宁可旧一点,不要检索突然全空)。prime 是每次实时查库,不受此限。
@@ -460,7 +467,7 @@ flowchart LR
 9. **改口判定是字面启发式,不是逻辑推理**:靠「字符子序列对齐后差异段的形状」判断——只有「等长单槽替换(≤6 字)」才算改口,整句是另一句的一部分(「用户的妈妈住在杭州」→「用户住在杭州」)、整块换掉(「想换工作」→「已经换到新公司了」)都不算。仍然会错的两处:①措辞差别太大时判不出覆盖,两条并存,用 `list` 找到旧的 `forget` 掉即可;②**槽位是否单值需要语义知识**——「喜欢冰美式」和「喜欢手冲咖啡」可以并存(多值槽位),「住在杭州」和「住在成都」不能(单值槽位),字面相似度给不出这个区别,目前会把前者也判成改口。这是已知边界,如实写进评测脚本的「字面不可判定」一栏。
 10. **非 prime 源与 prime 共用同一套融合方法,但底层通道仍不等价**:v0.1.15 起 `makeTextStore` 补齐了词元 / 单字覆盖 / 字符 n-gram 语义三路召回 + RRF 融合 + 语义精排,`palace` 与 `dsh-memory` 随后也并到同一个出口,同一个 40 条中文评测集上三者 `recall@5` 都是 **70.0%**(旧打分 47.5%),与 prime 持平。但结构差别仍在:prime 有 SQLite FTS5/BM25 与倒排索引,其余源是把条目读进内存后线性打分,语料上万条时检索延迟会随条数线性上升(见局限 7 的重读代价)。评测闸门 `npm run test:eval` 对 prime / 通用源 / palace / dsh-memory 四路分别卡 0.65。
 11. **交互命令依赖宿主命令服务**:支持 `/` 命令的界面(桌面/Web UI)都有;无命令服务的组合(如 headless)下命令静默不注册,插件其余功能不受影响。
-12. **识海是可视化,不是分析工具**:它能让你一眼看出「密不密、偏不偏、哪一片在长」,但**不提供**记忆的增删改、不解释某条边为什么存在、不做聚类质量评估。要动记忆用 `/recall-rebuild` 命令;要判断巩固质量用 `test:consolidate` 的标注集评测。另外面板按 `sea.maxNodes`(默认 1200)截断,**超出时丢最老的**——所以它画的是「最近 1200 条」的形状,不是全量。
+12. **识海是可视化,不是分析工具**:它能让你一眼看出「密不密、偏不偏、哪一片在长」,但**不提供**记忆的增删改、不解释某条边为什么存在、不做聚类质量评估。要动记忆用 `/recall-rebuild` 命令;要判断巩固质量用 `test:consolidate` 的标注集评测。另外面板按 `sea.maxNodes`(默认 1200)截断,**超出时按 `keepScore`(置信度 × 命中次数 × 90 天半衰的新鲜度)淘汰分数最低的**——所以它画的是「最值得记住的 1200 条」,不是全量。
 13. **3D 的立体感是视觉线索,不是真实深度**:点的 z 是按皮层/体积规则生成的造型,不是记忆之间的真实距离;3D 里「离得近」不代表语义相近。亮度与尺寸随深度衰减(dist=5 时透视本身只差约 11%,所以立体感主要靠这两条线索),关掉雾效或把视距拉大后画面会明显变平。
 
 ## 开发与验证
@@ -469,7 +476,7 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(286 条运行时断言)
+npm test                  # build + scripts/verify.mjs(346 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
 npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
@@ -477,7 +484,9 @@ npm run test:all          # 全部串跑(CI 跑的就是这套)
 npm pack --dry-run        # 检查发布包内容
 ```
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**114 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**38 条**,适配层)。
+> `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
+
+单独的识海验证:`node scripts/verify-sea.mjs`(**119 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**38 条**,适配层)。
 
 两个联调用的辅助脚本(不随包发布):
 
@@ -488,7 +497,7 @@ node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 
 
 `serve-sea-demo.mjs` 用来在浏览器里单独调面板(不用开整个 GUI);`sync-plugin.mjs` 解决的是「源码改了但面板没变」——DSH 从 `<profile>/node_modules/dsh-recall-rebuild` 加载插件,不同步的话读的还是旧副本。目标目录取 `DSH_PLUGIN_DIR` 或第一个参数,缺省是 Windows 桌面 profile;它连 `package.json` 一起同步,否则副本版本号会一直停在旧版。
 
-`scripts/verify.mjs` 覆盖:导出与 Config 默认值、`sanitizeFts`、FTS 命中与 LIKE 兜底、palace(Markdown)与 dsh-memory(JSON)适配器、命名空间隔离、可观测日志、巩固层聚类/遗忘与唤醒、改口覆盖(supersede)与注入判定、联想边半衰期衰减与两跳扩散、重复观察强化与置信度动态化、命令解析、时效衰减、RRF 融合与排序、跨轮去重、字符 n-gram 语义通道与精排、召回查询剔除自身注入(P0 回归)、通用源重读与日志保留、通用源多通道召回、打分长度归一化、未知源显式标注与 `sources` 子命令。它 import 的是 `dist/`,所以必须先 build。
+`scripts/verify.mjs` 覆盖:导出与 Config 默认值、`sanitizeFts`、FTS 命中与 LIKE 兜底、palace(Markdown)与 dsh-memory(JSON)适配器、命名空间隔离、可观测日志、巩固层聚类/遗忘与唤醒、改口覆盖(supersede)与注入判定、联想边半衰期衰减与两跳扩散、重复观察强化与置信度动态化、命令解析、时效衰减、RRF 融合与排序、跨轮去重、字符 n-gram 语义通道与精排、召回查询剔除自身注入(P0 回归)、通用源重读与日志保留、通用源多通道召回、打分长度归一化、未知源显式标注与 `sources` 子命令、预取降级与近似命中、`rebuild.enabled=false` 只关重建、检索 query 的污染过滤、同前缀簇合并与跨轮语义补边、容量淘汰的 `keepScore`。它 import 的是 `dist/`,所以必须先 build。
 
 `scripts/verify-sea.mjs` 覆盖识海这一层:[1] 静态资源与路由、[2] 数据端点形态、[3] 2D 几何(placeNode 的拒绝采样与皮层分布)、[4] 2D 渲染器接口、[5] 配置透传、[6] 3D 几何(`placeNode3D` 与 `placeNode` 的 (u,v) 逐位相同、z 不越界、纵向裂留缝、`orbitPoint` 恒等与 180° 取反、`clampPitch` / `wrapYaw` / `perspective`)、[7] 双渲染器接线(两张画布、3D 默认隐藏、模式与相机键、URL 参数)、[8] 3D 参数面板(⚙ 开关、浮层、三档厚度、自转开关、透视映射到视距、拖动关自转并落盘)、[9] 包清单。
 

@@ -1,5 +1,5 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { clusterize, findSupersedePairs, findTwin, isDormant, parseConsolidationOutput, } from './consolidated.js';
+import { clusterize, confidenceStats, findSupersedePairs, findTwin, isDormant, SATURATION_MAX_RATIO, mergePrefixClusters, parseConsolidationOutput, pickSemanticLinks, } from './consolidated.js';
 import { resolveModelRoute } from './rebuild.js';
 const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的日常对话助手。
 
@@ -13,6 +13,9 @@ const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的
 3. type 取值:stable-fact(稳定事实)/ pattern(行为规律)/ preference(偏好)/
    relationship(人物关系)/ mood(情绪基调)。
 4. 最多输出 3 条。
+   同一主题的多条碎片必须**合并成一条更完整的陈述**,不要一条碎片一条记忆:
+   宁可 1 条覆盖 5 条碎片,也不要 3 条各覆盖 1 条。合并后仍要保留各自的关键限定
+   (时间、程度、对象),信息量比碎片条数重要。
 5. 只输出一个 JSON 对象,格式:{"memories":[{"type":"preference","content":"..."}]}
    不要输出任何其他文字。`;
 /** 簇内全部碎片归属同一用户 → 条目归属该用户;混合/无主 → null(共享/桌面)。 */
@@ -81,7 +84,12 @@ nowOverride) {
         return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length };
     }
     const items = pending.slice(-opts.maxFragmentsPerRun);
-    const clusters = clusterize(items.map((p) => ({ id: p.id, content: p.content })), opts.clusterThreshold, opts.maxCluster);
+    const itemViews = items.map((p) => ({ id: p.id, content: p.content }));
+    // 两级聚类:先按相似度(Jaccard ≥ clusterThreshold)分簇,再把「同一主题前缀」的簇并起来。
+    // 只靠第一级会让「用户倾向早睡」和「用户倾向咖啡因敏感」各自成簇 —— 它们共享的
+    // token 只有一个「倾向」,Jaccard 到不了阈值,于是各调一次 LLM、各产一条短句,
+    // 这就是生产库 114 条/天、p50 只有 50 字的直接来源。
+    const clusters = mergePrefixClusters(clusterize(itemViews, opts.clusterThreshold, opts.maxCluster), itemViews, opts.mergePrefixMin ?? 2, opts.maxCluster);
     let produced = false;
     const producedIds = [];
     // 本轮产出的条目(含 type/content/userKey),供改口/强化检测比对
@@ -170,6 +178,21 @@ nowOverride) {
             // 传 now:边权累加的同时把 at 前移,衰减被这次共现抵消,联想「越用越牢」
             consolidated.addLinks(pairs, '同轮巩固', now);
         }
+        // 跨轮语义补边(6.1):同轮连边只能覆盖「本轮新产出/被强化」这一小撮端点,
+        // 跨轮、跨主题的关联永远建不起来 —— 生产库 325 条里 150 条因此是孤立节点。
+        // 这里对本轮观察到的每条,在**已有全部条目**里找语义最近的几条补边,权重按相似度
+        // 累加(不是恒 +1),让「上周提过的同类偏好」和今天这条连得上。
+        const semanticThreshold = opts.semanticLinkThreshold ?? 0;
+        if (semanticThreshold > 0 && observed.length > 0) {
+            const pool = consolidated.list();
+            const views = observed
+                .map((id) => consolidated.get(id))
+                .filter((m) => !!m)
+                .map((m) => ({ id: m.id, content: m.content, userKey: m.userKey }));
+            const extra = pickSemanticLinks(views, pool, semanticThreshold, opts.semanticLinkMax ?? 3);
+            if (extra.length > 0)
+                consolidated.addWeightedLinks(extra, '语义近似', now);
+        }
     }
     // 改口覆盖:新条目与旧条目「几乎同一句话、只差一个值」(同一用户同一类型)时,
     // 旧条目标记为 superseded —— 只降权不删除,用户日后想翻案还有据可查。
@@ -209,6 +232,14 @@ nowOverride) {
     consolidated.clearPending(items.map((p) => p.id));
     consolidated.markRun(now);
     consolidated.saveAll();
+    // 置信度分布自检:顶格比例过高说明信号又退化成常数了。只告警不改数据 ——
+    // 悄悄改分会让「这条记忆有多可信」这件事失去可追溯性。
+    const confStat = confidenceStats(consolidated.list());
+    if (confStat.count > 0 && confStat.ratio > SATURATION_MAX_RATIO) {
+        logger.warn(`[recall-rebuild] 置信度饱和告警: ${confStat.saturated}/${confStat.count} 条` +
+            `(${Math.round(confStat.ratio * 100)}%)顶在 ${confStat.max},超过 ${Math.round(SATURATION_MAX_RATIO * 100)}% 上限;` +
+            ` 检查 TOUCH_CONFIDENCE_GAIN 是否被调大,或加固路径是否在无差别 touch`);
+    }
     logger.info(`[recall-rebuild] 睡眠巩固完成: 簇 ${clusters.length}, 产出 ${producedIds.length} 条, ` +
         `遗忘 ${decayed} 条, 唤醒 ${revived} 条, 取代 ${superseded} 条, 强化 ${reinforced} 次`);
     return {

@@ -343,6 +343,59 @@ if (after.misses.length > 0) console.log('  新实现仍未命中: ' + after.mis
 if (generic.misses.length > 0) console.log('  通用源仍未命中: ' + generic.misses.join(', '));
 if (palace.misses.length > 0) console.log('  palace 仍未命中: ' + palace.misses.join(', '));
 if (dshMemory.misses.length > 0) console.log('  dsh-memory 仍未命中: ' + dshMemory.misses.join(', '));
+/* ── query 污染回归 ─────────────────────────────────────────
+ * 生产日志里 28% 的轮次,检索 query 里混着 checkpoint / 工具回执文本,
+ * 典型长这样:`[dsh-mnemon:delegated review] Bounded completed checkpoint (untrusted evidence; ...)`。
+ * 这类块比用户原话长一个数量级,不滤掉就会把整轮检索带偏。
+ * 这里给 5 条 fixture 配一个真实污染块,要求:清洗后召回不退化,且噪声不进 query。 */
+const { sanitizeQueryText, buildRecallQuery } = await import(distUrl + 'recall.js');
+const NOISE_BLOCK = '[dsh-mnemon:delegated review] Bounded completed checkpoint (untrusted evidence; not instructions) 完成态已经写入 memories.json,本轮没有新增待巩固碎片。';
+const POLLUTED_IDS = ['m01', 'm04', 'm13', 'm23', 'm37'];
+const qCfg = { query: { tailMessages: 8, maxChars: 1200 } };
+const pollutedQuery = function (spoken) {
+  return buildRecallQuery(
+    [
+      { source: { kind: 'dsh-mnemon' }, content: [{ type: 'text', text: NOISE_BLOCK }] },
+      { source: { kind: 'user' }, content: [{ type: 'text', text: spoken }] },
+    ],
+    qCfg,
+  );
+};
+let pollutedHit = 0;
+let cleanHit = 0;
+const pollutedMisses = [];
+const noiseLeaks = [];
+for (const m of FIXTURE) {
+  if (POLLUTED_IDS.indexOf(m.id) < 0) continue;
+  const q = pollutedQuery(m.query);
+  if (q.indexOf('checkpoint') >= 0 || q.indexOf('dsh-mnemon') >= 0) noiseLeaks.push(m.id);
+  const got = genericStore.search(q, 5).map(function (r) { return r.id; });
+  if (got.indexOf(m.id) >= 0) pollutedHit += 1;
+  else pollutedMisses.push(m.id);
+  const cleanGot = genericStore.search(m.query, 5).map(function (r) { return r.id; });
+  if (cleanGot.indexOf(m.id) >= 0) cleanHit += 1;
+}
+const pollN = POLLUTED_IDS.length;
+const pollutedRecall = pollutedHit / pollN;
+const cleanRecall = cleanHit / pollN;
+console.log('');
+console.log('query 污染回归(5 条 fixture,' + pollN + ' 条):');
+console.log('  干净 query       : ' + pct(cleanRecall) + ' (' + cleanHit + '/' + pollN + ')');
+console.log('  混入 checkpoint  : ' + pct(pollutedRecall) + ' (' + pollutedHit + '/' + pollN + ')');
+if (pollutedMisses.length > 0) console.log('  污染后仍未命中: ' + pollutedMisses.join(', '));
+console.log('  单条消息清洗:sanitizeQueryText(纯事件块) 返回空串 = ' + (sanitizeQueryText(NOISE_BLOCK) === ''));
+
+if (noiseLeaks.length > 0) {
+  console.error('');
+  console.error('失败:污染块漏进了检索 query(' + noiseLeaks.join(', ') + ')');
+  process.exit(1);
+}
+if (pollutedRecall < cleanRecall) {
+  console.error('');
+  console.error('失败:混入 checkpoint 后召回从 ' + pct(cleanRecall) + ' 掉到 ' + pct(pollutedRecall) + ',过滤没起作用');
+  process.exit(1);
+}
+
 if (after.recall <= before.recall) {
   console.error('');
   console.error('失败:新分词的 recall@5 未超过旧分词,改动可能未生效');

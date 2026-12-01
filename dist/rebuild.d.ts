@@ -13,10 +13,22 @@ export interface RebuildResult {
     text: string;
     /** 依据的记忆来源 id(用于注入标注)。 */
     sourceIds: string[];
+    /** 是否因超 maxOutputChars 被截断(日志据此统计截断率,正文已带引流后缀)。 */
+    truncated?: boolean;
 }
 export interface ModelRoute {
     provider: string;
     model: string;
+}
+/**
+ * 重建失败的四个原因。为什么要把它们分开:预取 miss 的日志原来只有一句「未命中」,
+ * 而「没排上」「排队了但超时」「跑完了但模型返回空」是完全不同的问题 ——
+ * 超时要去调 timeoutMs,返回空要去查 prompt,查不出原因就只能瞎猜。
+ * 调用方传一个空对象进去,失败时由 rebuildMemory 填。
+ */
+export type RebuildFailureReason = 'noroute' | 'empty' | 'timeout' | 'error';
+export interface RebuildDiagnostics {
+    reason?: RebuildFailureReason;
 }
 /** 从宿主解析默认模型路由(agentDefaultModel 是可选服务,缺失时返回 undefined)。 */
 export declare function resolveModelRoute(ctx: Context): ModelRoute | undefined;
@@ -24,4 +36,4 @@ export declare function resolveModelRoute(ctx: Context): ModelRoute | undefined;
  * 执行一次重建式回忆。任何失败(无路由/超时/流中断/空输出)返回 undefined,
  * 由调用方安全跳过本轮——重建是增强,绝不能阻塞对话。
  */
-export declare function rebuildMemory(ctx: Context, memories: MemoryRecord[], query: string, opts: RebuildOptions, signal: AbortSignal | undefined, logger: LoggerLike): Promise<RebuildResult | undefined>;
+export declare function rebuildMemory(ctx: Context, memories: MemoryRecord[], query: string, opts: RebuildOptions, signal: AbortSignal | undefined, logger: LoggerLike, diag?: RebuildDiagnostics): Promise<RebuildResult | undefined>;

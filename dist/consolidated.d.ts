@@ -120,6 +120,55 @@ export declare function clusterize(items: {
     id: string;
     content: string;
 }[], threshold: number, maxCluster: number): string[][];
+/**
+ * 取「主题前缀」:剥掉主语「用户」与模板开头词后,真正话题的前 4 个字。
+ *
+ * 这样取而不是直接拿前 4 个字的原因(实测):生产库里 99 条记忆只共享 7 个裸前缀,
+ * 而裸前缀是「用户倾向」「用户维护」这种**句式**,按它合并会把「倾向早睡」和
+ * 「倾向咖啡因敏感」揉进一次 LLM 调用,抽象出一条谁都不是的含混记忆。
+ * 剥掉模板词后,「早睡早起」与「咖啡因敏感」前缀不同、不会被合并;而
+ * 「维护 dotfiles 仓库」与「维护 dotfiles 配置」前缀同为「dotf」、正确合并。
+ *
+ * 引述框架(「用户说他……」)无法判断话题,直接返回空串表示「不可用于合并」——
+ * 宁可少合并,也不要把不相干的话题揉在一起。剥完不足 4 字同样返回空串。
+ */
+export declare function topicPrefix(content: string, n?: number): string;
+/** 两条内容是否共享主题前缀(供测试与调用方判断)。 */
+export declare function sharedPrefix(a: string, b: string, n?: number): boolean;
+/**
+ * 同前缀聚类合并(5.3)。
+ *
+ * 为什么不能只靠 similarity:tokenize 用 2-gram 且把「用户」当停用词,于是
+ * 「用户倾向早睡」与「用户倾向咖啡因敏感」只剩「倾向」一个共同 token,Jaccard 远
+ * 低于 clusterThreshold(0.25)—— 它们各自成簇、各调一次 LLM、各产一条 50 字短句。
+ * 实测 325 条里有 99 条只共享 7 个前缀(「用户倾向」25、「用户维护」19 …),
+ * 这正是「数量膨胀、信息稀释」的来源。
+ *
+ * 所以这里补一条与相似度正交的判据:前缀相同即视为同一主题,只要该前缀下的簇数
+ * 达到 minCount 就并成一簇,交给同一次 LLM 抽象(配合 prompt 的「同主题合并」要求)。
+ * minCount 是防误伤的下限:两个同前缀的簇很可能只是措辞巧合,不值得为它放宽。
+ *
+ * 返回新的簇数组;合并后的簇落在原顺序首次出现的位置,maxCluster 是硬上限。
+ */
+export declare function mergePrefixClusters(clusters: string[][], items: {
+    id: string;
+    content: string;
+}[], minCount: number, maxCluster: number): string[][];
+/**
+ * 语义近似连边(6.1):给定一批「刚被观察到的」条目,在已有条目里找语义最近的几条补边。
+ *
+ * 为什么需要:生产链路只在**同轮产出**之间连边,跨轮、跨主题的关联永远建立不起来 ——
+ * 实测 325 条里 150 条(46%)是孤立节点,「联想扩散」对近一半记忆完全不生效。
+ * 这里按相似度补跨轮边,让「上周提过的偏好」和「今天的同类偏好」连得上。
+ *
+ * 返回 [a, b, weight] 三元组,weight 直接取相似度(0.35–1):边权不再恒为 1,
+ * 越像的一对连得越紧密,衰减后仍能压过偶然共现。
+ */
+export declare function pickSemanticLinks(observed: {
+    id: string;
+    content: string;
+    userKey: string | null;
+}[], candidates: ConsolidatedMemory[], threshold: number, maxPerItem: number): [string, string, number][];
 /** 边权半衰期:30 天掉一半,与 dormantDays 同量级(联想也该随记忆一起变淡)。 */
 export declare const LINK_HALF_LIFE_DAYS = 30;
 /**
@@ -129,16 +178,49 @@ export declare const LINK_HALF_LIFE_DAYS = 30;
 export declare function effectiveWeight(edge: LinkEdge, now: number): number;
 /**
  * 每次命中给置信度的增量:让「越用越稳」有真实梯度,而不是只靠 touchCount 硬扛。
- * 0.05 是权衡:一条 0.35 的脆弱条目被稳定命中 1 次就过默认阈值(0.40),
- * 但要 12 次才封顶(0.95),不会因为一次偶然命中就变成「铁证」。
+ *
+ * 取 0.02 而不是 0.05(实测教训):0.05 时从 0.85 起命中 2 次就封顶 0.95,生产库
+ * 325 条里 241 条(74%)顶在同一个数字 —— 置信度作为「稳定性信号」对绝大多数条目
+ * 完全失去区分能力,遗忘机制只对最初就低分的少数条目生效。
+ * 现在 0.35 起要连续命中 30 次才爬到 0.95,「命中次数」能真正拉开条目之间的差距。
+ * 代价是脆弱条目爬到过线(0.40)需要 3 次命中而不是 1 次 —— 这正是想要的:
+ * 一次偶然命中不该把临时观察到的东西变成长期记忆。
  */
-export declare const TOUCH_CONFIDENCE_GAIN = 0.05;
+export declare const TOUCH_CONFIDENCE_GAIN = 0.02;
 /**
  * 每次「重复观察」给置信度的增量。
  * 高于召回命中的 TOUCH_CONFIDENCE_GAIN(0.05):用户又亲口说了一遍同一件事,
  * 比「检索系统又匹配到它」是更强的证据;但仍需多次才能从脆弱(0.35)爬到 0.95 封顶。
  */
 export declare const REINFORCE_CONFIDENCE_GAIN = 0.1;
+/** 顶格线:touch 的上限就是它,达到即视为「这个信号对这条已经没有分辨力」。 */
+export declare const SATURATION_CEILING = 0.95;
+/**
+ * 顶格比例的上限。超过就说明置信度又一次退化成常数了。
+ *
+ * 为什么是 0.3 而不是更高:0.02 的单次增益下,一条从 0.35 起步的记忆要连续命中 30 次
+ * 才摸到 0.95 —— 正常使用里能顶格的只该是少数被反复验证的条目。如果三成以上都顶格,
+ * 多半是增益又调大了、或者加固路径在无差别 touch,两者都会让遗忘机制整体失效。
+ */
+export declare const SATURATION_MAX_RATIO = 0.3;
+/** 一个记忆集合的置信度分布快照(诊断用,不参与打分)。 */
+export interface ConfidenceStats {
+    count: number;
+    /** 达到顶格线的条数。 */
+    saturated: number;
+    /** 顶格条数 / 总数(空集合为 0)。 */
+    ratio: number;
+    median: number;
+    min: number;
+    max: number;
+}
+/**
+ * 算置信度分布。存在的意义是让「信号饱和」这件事有个可断言的数:
+ * 生产库曾经 325 条里 241 条(74%)顶在 0.95,而当时没有任何指标会因此报警。
+ */
+export declare function confidenceStats(memories: {
+    confidence: number;
+}[], ceiling?: number): ConfidenceStats;
 /**
  * 遗忘判定:置信度过低 **且** 长期未命中 → dormant。
  *
@@ -261,6 +343,15 @@ export declare class ConsolidatedStore {
     addLink(a: string, b: string, label: string): void;
     /** 批量加边:只落盘一次(同轮巩固的 n 条产出会形成 n²/2 对边)。 */
     addLinks(pairs: [string, string][], label: string, now?: number): void;
+    /**
+     * 批量加**带权**边(语义近似连边用,6.1/6.2)。
+     *
+     * 与 addLinks 的区别:那里的 +1 表示「又共现了一次」,强度只有次数一个维度;
+     * 这里按相似度累加(0–1),于是「几乎一样的两条」连一次就比「勉强沾边的一对」
+     * 连三次更紧 —— 生产数据里边权恒为 1 正是因为它只有共现这一个来源。
+     * 权重仍会被 effectiveWeight 的半衰期衰减,不会因为一次高相似就永久压倒一切。
+     */
+    addWeightedLinks(pairs: [string, string, number][], label: string, now?: number): void;
     /**
      * 取某条目的强关联(有效权重 ≥ minWeight),按有效权重降序。
      *

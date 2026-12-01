@@ -18,6 +18,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -28,6 +29,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;
@@ -76,6 +78,9 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         clusterThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxCluster: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        mergePrefixMin: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkMax: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxOutputChars: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -94,6 +99,9 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         clusterThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxCluster: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        mergePrefixMin: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkMax: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxOutputChars: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -147,6 +155,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxResults: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -157,6 +166,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         strategy: import("@deepseek-ai/schemastery").default<"replace" | "append", "replace" | "append", "defined">;
@@ -205,6 +215,9 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         clusterThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxCluster: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        mergePrefixMin: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkMax: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxOutputChars: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -223,6 +236,9 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         clusterThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxCluster: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        mergePrefixMin: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        semanticLinkMax: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxOutputChars: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;

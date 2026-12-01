@@ -14,3 +14,9 @@ scripts/.*
 # 早期风格参考图(文档未引用,体积大,留本地)
 .refs/brain-free.png
 .refs/digital-brain.png
+
+# 开发期一次性脚手架(出图脚本、进程探针、截图清单):只在本地留档,不进仓库
+.mock-*.py
+.ps-*.ps1
+screenshots.json
+.refs/mock-*.png

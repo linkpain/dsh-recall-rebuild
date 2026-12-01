@@ -12,8 +12,13 @@ export interface RebuildLogEntry {
     rebuiltChars: number;
     injection: 'replaced' | 'appended' | 'none';
     latencyMs: number;
-    /** 重建结果来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建。 */
-    rebuiltFrom?: 'prefetch' | 'inline';
+    /**
+     * 注入内容来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建;
+     * raw = 重建被关掉,直接注入检索到的原文碎片。
+     */
+    rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+    /** 重建正文是否因超 maxOutputChars 被截断(截断率是「最大长度是否够用」的唯一信号)。 */
+    truncated?: boolean;
     error?: string;
 }
 interface Stats {
@@ -22,6 +27,7 @@ interface Stats {
     rebuilt: number;
     injected: number;
     replaced: number;
+    truncated: number;
     errors: number;
     lastRoundAt: string;
 }
@@ -60,7 +66,8 @@ export declare class RebuildLogger {
         rebuilt: string;
         injection: 'replaced' | 'appended' | 'none';
         latencyMs: number;
-        rebuiltFrom?: 'prefetch' | 'inline';
+        rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
+        truncated?: boolean;
         error?: string;
         fragments?: string[];
     }): void;

@@ -23,6 +23,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { RecallRebuildConfig } from './config.js';
+import { type RebuildFailureReason } from './rebuild.js';
 import type { LoggerLike, MemoryRecord, MemoryStore } from './store.js';
 import { type NamespaceStore } from './namespace.js';
 import type { RebuildLogger } from './observability.js';
@@ -59,18 +60,31 @@ export declare function isOurInjection(m: MsgLike): boolean;
  * 绝不插头部、绝不改写历史中部:那会让逐字节前缀在注入点断开,整段历史缓存全废。
  */
 export declare function appendInjection(messages: MsgLike[], injection: MsgLike): MsgLike[];
+/** 过滤后短于这个长度就认为「这一轮没有可检索的人话」。 */
+export declare const MIN_QUERY_CHARS = 4;
+/**
+ * 清掉一条消息里的非对话成分:包装标签剥掉、纯事件/工具消息整条丢弃。
+ * 返回空串表示这条消息完全不可用。
+ */
+export declare function sanitizeQueryText(raw: string): string;
 /**
  * 用会话末尾消息构建召回查询(去重、截断预算)。
  *
  * 只取「人说的话」:本插件自己的注入(以及别的插件的原文召回)在下一轮已经躺在历史里,
  * 把它们算进查询会形成自我强化回路 —— 上一轮召回到什么,这一轮的检索词就像什么,
  * 于是下一轮又召回同一批,越滚越偏。先剔除注入、再取末尾窗口,顺带让窗口不被注入挤占。
+ *
+ * 还要剔除「不是人说的话」:工具回执、插件事件(checkpoint 之类)整条丢掉,
+ * 否则检索器会为一段 unfenced 的工具输出去找语义相近的记忆。
+ * 过滤后剩不下 4 个字符,就当作这一轮没什么可检索的,直接不注入。
  */
 export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: RecallRebuildConfig): string;
 /** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
 export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null): string;
 /** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */
 export declare function flushRecallPrefetch(): Promise<void>;
+/** 取一个键上次预取的失败原因(没有则 undefined)。 */
+export declare function takePrefetchFailure(key: string): RebuildFailureReason | undefined;
 /** 清空预取缓存(测试用)。 */
 export declare function resetRecallPrefetch(): void;
 /** 去重窗口:超过这个时长的注入记录视为过期(记忆本身没变,但场景大概率变了)。 */
@@ -84,5 +98,13 @@ export declare function rememberInjected(agentKey: string, ids: string[], now: n
  * 不删除:若本轮只有这些候选,仍然要注入,只是不再抢占头部位置。
  */
 export declare function demoteRecentlyInjected(memories: MemoryRecord[], agentKey: string, now: number): MemoryRecord[];
+/**
+ * 把检索到的碎片原文拼成注入正文(rebuild.enabled=false 时的降级形态)。
+ *
+ * 关掉重建不该等于关掉插件:原文碎片虽然不如重建叙述连贯,但仍然是有用的记忆;
+ * 直接丢掉它只会让「关重建」变成「记忆消失」—— 这正是旧实现的问题。
+ * 每条前面带类型/场景标签,让模型知道这是摘录而不是用户原话。
+ */
+export declare function buildRawInjectionText(memories: MemoryRecord[], maxChars: number): string;
 export declare function registerRecallRebuild(ctx: Context, store: MemoryStore, cfg: RecallRebuildConfig, logger: LoggerLike, namespaces?: NamespaceStore, obsLog?: RebuildLogger, consolidated?: ConsolidatedStore): void;
 export {};

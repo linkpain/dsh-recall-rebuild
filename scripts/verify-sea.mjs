@@ -18,7 +18,7 @@ function check(label, cond, extra = '') {
 }
 
 const web = await import(`${distUrl}web.js`);
-const { buildSeaGraph, buildRawSeaGraph, isTrustedWebRequest, resolveUiFile, SEA_ROUTE_PREFIX } = web;
+const { buildSeaGraph, buildRawSeaGraph, keepScore, evictByScore, isTrustedWebRequest, resolveUiFile, SEA_ROUTE_PREFIX } = web;
 
 console.log('\n[1] buildSeaGraph');
 // 原始层连线是 O(n²),生产走扁平化快路径(sparsePairSims)。这里用一批真实形态的短文本
@@ -80,9 +80,9 @@ console.log('\n[1] buildSeaGraph');
   check('原始层快路径无自环', fast.links.every((l) => l.source !== l.target));
 }
 
-const mem = (id, createdAt, type = 'stable-fact', status = 'active') => ({
-  id, userKey: null, type, content: `记忆 ${id}`, sourceIds: [], confidence: 0.7,
-  status, createdAt, updatedAt: createdAt, touchCount: 0,
+const mem = (id, createdAt, type = 'stable-fact', status = 'active', confidence = 0.7, touchCount = 0) => ({
+  id, userKey: null, type, content: `记忆 ${id}`, sourceIds: [], confidence,
+  status, createdAt, updatedAt: createdAt, touchCount,
 });
 const now = Date.now();
 const memories = [mem('a', 1000), mem('b', 2000), mem('c', 3000)];
@@ -96,9 +96,25 @@ check('节点按 createdAt 升序', g.nodes.map((n) => n.id).join('') === 'abc')
 check('双向边去重成一条', g.links.length === 2, `got ${g.links.length}`);
 check('无向边只出现一次', new Set(g.links.map((l) => [l.source, l.target].sort().join('-'))).size === g.links.length);
 check('权重落在 0.15–1', g.links.every((l) => l.weight >= 0.15 && l.weight <= 1));
+// 容量淘汰不再是「无脑丢最老」:同置信度同命中数时最老的先走(保留原兜底次序)
 const trimmed = buildSeaGraph(memories, links, { now, maxNodes: 2 });
-check('超限丢最老的', trimmed.nodes.map((n) => n.id).join('') === 'bc');
+check('同分时超限丢最老的', trimmed.nodes.map((n) => n.id).join('') === 'bc');
 check('被丢节点的边一并消失', trimmed.links.length === 1, `got ${trimmed.links.length}`);
+// 但低分的老条目必须先走:高置信 + 被反复命中的新条目不该被老的低价值条目挤掉
+const scored = [
+  mem('old-weak', 1000, 'stable-fact', 'active', 0.4, 0),
+  mem('old-strong', 2000, 'stable-fact', 'active', 0.95, 5),
+  mem('new-weak', 3000, 'stable-fact', 'active', 0.45, 0),
+];
+check('低分的老条目先被淘汰(不按时间)',
+  buildSeaGraph(scored, {}, { now, maxNodes: 2 }).nodes.map((n) => n.id).join(',') === 'old-strong,new-weak');
+check('keepScore 随置信度单调递增', keepScore(scored[1], now) > keepScore(scored[0], now));
+check('keepScore 随命中次数递增',
+  keepScore(mem('t0', now, 'stable-fact', 'active', 0.7, 0), now) < keepScore(mem('t9', now, 'stable-fact', 'active', 0.7, 9), now));
+check('dormant 条目的 keepScore 低于同分 active',
+  keepScore(mem('d', now, 'stable-fact', 'dormant', 0.7), now) < keepScore(mem('a', now, 'stable-fact', 'active', 0.7), now));
+check('evictByScore 保持 createdAt 升序',
+  (() => { const k = evictByScore(scored, 2, now); return k.every((m, i) => i === 0 || k[i - 1].createdAt <= m.createdAt); })());
 check('字段名是 source/target', 'source' in g.links[0] && 'target' in g.links[0]);
 check('status/confidence 透传', g.nodes[0].status === 'active' && g.nodes[0].confidence === 0.7);
 

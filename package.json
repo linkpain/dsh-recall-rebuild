@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -37,6 +37,7 @@
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {

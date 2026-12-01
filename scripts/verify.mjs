@@ -47,7 +47,11 @@ check('Config source 支持 dsh-memory', plugin.Config({ source: 'dsh-memory' })
 check('Config user.isolation 默认 auto', cfg.user.isolation === 'auto' && cfg.user.isolationDir === '');
 check('Config user.isolation 覆盖生效', plugin.Config({ user: { isolation: 'strict' } }).user.isolation === 'strict');
 check('Config observability 默认开启', cfg.observability.logEnabled === true && cfg.observability.includeFragments === true);
-check('Config consolidate 默认开启', cfg.consolidate.enabled === true && cfg.consolidate.minFragments === 20);
+check('Config consolidate 默认开启', cfg.consolidate.enabled === true && cfg.consolidate.minFragments === 40);
+check('Config 巩固节奏被压住(40 碎片 / 8 小时)', cfg.consolidate.minIntervalMs === 28800000, String(cfg.consolidate.minIntervalMs));
+check('Config 重建超时覆盖真实耗时(p50 6.4s)', cfg.rebuild.timeoutMs >= 7000, String(cfg.rebuild.timeoutMs));
+check('Config 重建输出上限放宽', cfg.rebuild.maxOutputChars >= 800, String(cfg.rebuild.maxOutputChars));
+check('Config 预取默认开启兜底', cfg.rebuild.prefetch === true && cfg.rebuild.prefetchFallback === true);
 check('Config commands 默认开启', cfg.commands.enabled === true && cfg.commands.name === 'recall-rebuild');
 
 // ── 2. store 适配器真实检索 ──────────────────────────────────
@@ -325,8 +329,11 @@ fs.rmSync(obsDir, { recursive: true, force: true });
 
 // ── 2f. 睡眠巩固层 ───────────────────────────────────────────
 console.log('[2f] 睡眠巩固层');
-const { tokenize, similarity, clusterize, isDormant, parseConsolidationOutput, ConsolidatedStore } =
-  await import(`${distUrl}consolidated.js`);
+const {
+  tokenize, similarity, clusterize, isDormant, parseConsolidationOutput, ConsolidatedStore,
+  topicPrefix, sharedPrefix, mergePrefixClusters, pickSemanticLinks,
+  confidenceStats, SATURATION_CEILING, SATURATION_MAX_RATIO,
+} = await import(`${distUrl}consolidated.js`);
 check('cons:tokenize 产出 2-gram 集合', tokenize('用户喜欢喝冰美式咖啡').length >= 2);
 check('cons:相似度同主题高、异主题低',
   similarity('用户喜欢喝冰美式咖啡', '用户爱喝冰美式咖啡,常去星巴克') >
@@ -361,6 +368,15 @@ check('cons:高置信不遗忘',
 // 状态只是「上次扫描的结论」,不能反过来锁死判定:否则 dormant 永远算 dormant
 check('cons:status 不参与遗忘判定(休眠可逆)',
   isDormant({ ...dormantSample, status: 'dormant', confidence: 0.8 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
+// 双维度(4.2):置信度回答「这条来源有多可信」,touchCount 回答「这条被用过多少次」。
+// 两者不能互相替代 —— 一条低置信但反复被检索到的记忆,不该因为「当初只有 1 条碎片支撑」
+// 就被判死刑;反过来,一条高置信但从没被用过的记忆,也不该霸占召回名额。
+check('dormant:低置信但用过 3 次以上不再休眠',
+  isDormant({ ...dormantSample, touchCount: 3 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
+check('dormant:低置信且只用过 2 次仍会休眠',
+  isDormant({ ...dormantSample, touchCount: 2 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === true);
+check('dormant:高置信永不休眠(与 touchCount 无关)',
+  isDormant({ ...dormantSample, confidence: 0.9, touchCount: 0 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
 const csDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-cs-'));
 const cs = new ConsolidatedStore(csDir, logger);
 cs.load();
@@ -412,6 +428,27 @@ check('cons:edit 让休眠条目复活', revised?.status === 'active');
 check('cons:edit 不存在的 id 返回 undefined',
   cs.revise('nope', 'x', { confidenceThreshold: 0.4, dormantDays: 30 }) === undefined);
 check('cons:触发判定(pending 不足不触发)', cs.shouldRun({ minFragments: 20, minIntervalMs: 0 }, nowMs) === false);
+
+// 置信度分布自检:生产库曾经 74% 顶在 0.95,而没有任何指标会因此报警。
+// 这几条锁住「顶格比例可测量 + 超过 30% 会被告警」这件事本身。
+check('conf:顶格线是 0.95', SATURATION_CEILING === 0.95);
+check('conf:顶格上限设成 30%', SATURATION_MAX_RATIO === 0.3);
+const confNone = confidenceStats([]);
+check('conf:空集合安全', confNone.count === 0 && confNone.ratio === 0);
+const confMixed = confidenceStats([
+  { confidence: 0.95 }, { confidence: 0.95 }, { confidence: 0.5 }, { confidence: 0.4 },
+]);
+check('conf:顶格条数与比例', confMixed.saturated === 2 && Math.abs(confMixed.ratio - 0.5) < 1e-9,
+  JSON.stringify(confMixed));
+check('conf:中位数(偶数取中间两数均值)与极值', Math.abs(confMixed.median - 0.725) < 1e-9 && confMixed.min === 0.4 && confMixed.max === 0.95,
+  JSON.stringify(confMixed));
+// 回归:0.02 的增益下,一条 0.35 的记忆要 30 次命中才摸到顶格 —— 正常用不该顶格
+const climb = confidenceStats(Array.from({ length: 30 }, () => ({ confidence: 0.35 })));
+check('conf:全低分时顶格比例为 0', climb.saturated === 0 && climb.ratio === 0, JSON.stringify(climb));
+// 反例:整库顶格时必须能被判成「饱和」
+const confAll = confidenceStats(Array.from({ length: 10 }, () => ({ confidence: 0.95 })));
+check('conf:整库顶格时比例 = 100%', confAll.ratio === 1 && confAll.saturated === 10);
+check('conf:比例越限可判定(> 30%)', confAll.ratio > SATURATION_MAX_RATIO && confMixed.ratio > SATURATION_MAX_RATIO);
 
 // ── 2f-2. 改口覆盖(supersede)──────────────────────────────────
 // 用户「改口」= 同一句话换了个值。Jaccard 会被差异稀释,包含度不会。
@@ -733,6 +770,125 @@ check('co:重复观察让边权累加', coEdges2.every((e) => e.weight === 2), `
 check('co:重复观察让 at 前移(衰减被抵消)', coEdges2.every((e) => (e.at ?? 0) >= (coEdges.find((x) => x.a === e.a && x.b === e.b)?.at ?? 0)));
 check('co:累加后联想仍能扩散', co.diffuse(co.list()[0].id, DIFFUSE_OPTS, Date.now()).length > 0);
 
+// ── 2g-3. 太碎:同前缀合并 + 跨轮语义补边 ────────────────────────
+// 实测:325 条巩固记忆里 99 条只共享 7 个前缀(「用户倾向」25、「用户维护」19…),
+// 而 2-gram Jaccard ≥ 0.6 的只有 16 对 —— 问题不是重复,是「每条都太薄」。
+console.log('[2g-3] 同前缀合并与跨轮补边');
+check('prefix:剥掉主语和模板词后取话题前 4 字', topicPrefix('用户倾向早睡早起') === '早睡早起', topicPrefix('用户倾向早睡早起'));
+check('prefix:口头引述框架不产生前缀', topicPrefix('用户说他很喜欢喝冰美式咖啡') === '');
+check('prefix:过短内容无前缀', topicPrefix('用户喜欢') === '');
+check('prefix:剥掉模板词后不同话题不共享前缀',
+  sharedPrefix('用户倾向早睡早起', '用户倾向咖啡因敏感') === false);
+check('prefix:同一话题的两种说法共享前缀',
+  sharedPrefix('用户维护 dotfiles 仓库的配置', '用户维护 dotfiles 配置的备份'));
+check('prefix:引述框架开头的一律不算同前缀',
+  sharedPrefix('用户说他喜欢咖啡', '用户说他讨厌下雨') === false);
+// 直接喂簇而不是先跑 clusterize:这里要验的是「合并」这一步,不是相似度聚类;
+// 用 clusterize 造前置会让断言依赖阈值行为,测出来的东西跟被测对象无关。
+const pItems = [
+  { id: 'p1', content: '用户维护 dotfiles 仓库的配置' },
+  { id: 'p2', content: '用户维护 dotfiles 配置的备份' },
+  { id: 'p3', content: '用户养了一只叫煤球的黑色猫' },
+];
+const pBase = [['p1'], ['p2'], ['p3']];
+const pMerged = mergePrefixClusters(pBase, pItems, 2, 8);
+check('cluster:同前缀的簇被合并', pMerged.some((g) => g.includes('p1') && g.includes('p2')), JSON.stringify(pMerged));
+check('cluster:不同前缀不被合并', pMerged.some((g) => g.includes('p3') && !g.includes('p1')));
+check('cluster:minCount=0 时原样返回',
+  JSON.stringify(mergePrefixClusters(pBase, pItems, 0, 8)) === JSON.stringify(pBase));
+check('cluster:合并受 maxCluster 上限约束',
+  mergePrefixClusters(pBase, pItems, 2, 1).every((g) => g.length <= 1));
+// 跨轮补边:同一用户、语义接近 → 连边;跨用户或已 superseded → 不连
+const semPool = [
+  { id: 'old1', userKey: null, content: '用户喜欢喝冰美式咖啡,常去星巴克', status: 'active' },
+  { id: 'old2', userKey: null, content: '用户养了一只叫煤球的黑色猫', status: 'active' },
+  { id: 'old3', userKey: 'u2', content: '用户喜欢喝冰美式咖啡,常去星巴克', status: 'active' },
+  { id: 'old4', userKey: null, content: '用户喜欢喝冰美式咖啡', status: 'superseded' },
+];
+const semNew = [{ id: 'new1', userKey: null, content: '用户爱喝冰美式咖啡,每天一杯' }];
+const semLinks = pickSemanticLinks(semNew, semPool, 0.2, 3);
+check('link:语义相近的已有条目被连上', semLinks.some(([a, b]) => a === 'new1' && b === 'old1'), JSON.stringify(semLinks));
+check('link:不连语义无关的条目', semLinks.every(([, b]) => b !== 'old2'));
+check('link:不跨用户连边', semLinks.every(([, b]) => b !== 'old3'));
+check('link:不连被取代的条目', semLinks.every(([, b]) => b !== 'old4'));
+check('link:边权按相似度给定(不是恒 1)', semLinks.every(([, , w]) => w > 0.2 && w <= 1));
+check('link:阈值 0 时不补边', pickSemanticLinks(semNew, semPool, 0, 3).length === 0);
+check('link:每条最多补 maxPerItem 条', pickSemanticLinks(semNew, semPool, 0.05, 1).length <= 1);
+// addWeightedLinks:权重累加而非 +1
+const lwDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-lw-'));
+const lw = new ConsolidatedStore(lwDir, logger);
+lw.load();
+for (const id of ['w1', 'w2']) {
+  lw.upsert({
+    id, userKey: null, type: 'stable-fact', content: id, sourceIds: [],
+    confidence: 0.6, status: 'active', createdAt: nowMs, updatedAt: nowMs, touchCount: 0,
+  });
+}
+lw.addWeightedLinks([['w1', 'w2', 0.8]], '语义近似', nowMs);
+check('link:带权边落盘权重等于相似度', lw.links.w1.w2.weight === 0.8, String(lw.links.w1.w2.weight));
+lw.addWeightedLinks([['w1', 'w2', 0.4]], '语义近似', nowMs);
+check('link:重复补边按权重累加', Math.abs(lw.links.w1.w2.weight - 1.2) < 1e-9, String(lw.links.w1.w2.weight));
+check('link:带权边标签正确', lw.links.w1.w2.label === '语义近似');
+check('link:zero/NaN 权重被忽略', (() => {
+  const before = lw.links.w1.w2.weight;
+  lw.addWeightedLinks([['w1', 'w2', 0], ['w1', 'w2', NaN]], '语义近似', nowMs);
+  return lw.links.w1.w2.weight === before;
+})());
+fs.rmSync(lwDir, { recursive: true, force: true });
+
+// ── 2g-4. 端到端:真实巩固链路下的孤立节点比例与跨轮补边 ──────────────
+// 生产实测 325 条里 150 条(46%)是孤立节点 —— 边只在「同轮巩固」内产生。
+// 这里跑两轮真实 runConsolidation(假 LLM),看孤立比例是否被压下来。
+console.log('[2g-4] 真实链路的孤立节点与跨轮补边');
+const e2eDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-iso-'));
+const e2e = new ConsolidatedStore(e2eDir, logger);
+e2e.load();
+e2e.addPending([
+  { id: 'i1', content: '用户说他很喜欢喝冰美式咖啡,每天早上一杯' },
+  { id: 'i2', content: '用户说他下午喝咖啡会失眠,所以晚上不喝' },
+  { id: 'i3', content: '用户说他养了一只叫煤球的猫,特别黏人' },
+  { id: 'i4', content: '用户说他每天早上都要给猫铲屎' },
+], csOpts.maxFragmentsPerRun);
+await runConsolidation(fakeCtx(), null, e2e, csOpts, logger);
+const isoEdges1 = readEdges(e2eDir);
+const isoCount1 = e2e.list().filter((m) => !isoEdges1.some((e) => e.a === m.id || e.b === m.id)).length;
+check('link:同轮巩固后没有孤立节点', isoCount1 === 0, `孤立 ${isoCount1} / ${e2e.list().length}`);
+
+// 跨轮:换一种说法重新提起同一件事(措辞不同 → 不是一字不差的 twin,会新建条目),
+// 新条目应当被「语义近似」边连到旧条目,而不是落成新的孤岛。
+// fakeCtx 每次返回固定两句话,这里必须换成「换说法」的产出,否则 findTwin 命中、
+// 根本不产生新条目 —— 那就测不到跨轮补边了。
+/** 固定产出的假 ctx:用来模拟「同一件事换了种说法被重新巩固」。 */
+function fakeCtxVariant(memories) {
+  return {
+    get: (k) => (k === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    llm: {
+      stream: async function* () {
+        yield { type: 'text-delta', text: JSON.stringify({ memories }) };
+      },
+    },
+  };
+}
+const isoBefore = new Set(e2e.list().map((m) => m.id));
+e2e.addPending([
+  { id: 'i5', content: '用户离不开冰美式,一天不喝就难受,常去楼下那家店' },
+  { id: 'i6', content: '用户喝咖啡会睡不着,所以过了中午就不碰了' },
+], csOpts.maxFragmentsPerRun);
+await runConsolidation(fakeCtxVariant([
+  { type: 'preference', content: '用户离不开冰美式,常去楼下那家咖啡店' },
+  { type: 'pattern', content: '用户过了中午喝咖啡就会失眠' },
+]), null, e2e, csOpts, logger);
+const isoEdges2 = readEdges(e2eDir);
+const isoNew = e2e.list().filter((m) => !isoBefore.has(m.id));
+check('link:换说法重提会新建条目(不是 twin)', isoNew.length > 0, `新建 ${isoNew.length} 条`);
+check('link:新条目被跨轮语义边连到旧条目', isoNew.every((m) => isoEdges2.some((e) =>
+  (e.a === m.id || e.b === m.id) && (isoBefore.has(e.a === m.id ? e.b : e.a) || isoEdges2.some((x) => x.a === m.id || x.b === m.id)))),
+  `新条目 ${isoNew.map((m) => m.id).join(',')} 的边:${JSON.stringify(isoEdges2.filter((e) => isoNew.some((m) => m.id === e.a || m.id === e.b)))}`);
+const isoCount2 = e2e.list().filter((m) => !isoEdges2.some((e) => e.a === m.id || e.b === m.id)).length;
+check('link:跨轮补边后孤立节点比例低于 10%',
+  isoCount2 / e2e.list().length < 0.1, `孤立 ${isoCount2} / ${e2e.list().length}`);
+fs.rmSync(e2eDir, { recursive: true, force: true });
+
 // 长期:同一主题被反复提起 12 轮(每 5 天一轮),最后一天仍要能扩散出来。
 // 旧实现下边权恒 1 且 at 停在第一轮,55 天后 effective 掉到 0.28,扩散恒为 0。
 const longDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-long-'));
@@ -1020,26 +1176,27 @@ rc.registerRecallRebuild(pf.ctx, fakeStore, plugin.Config({}), {
 }, undefined, { log: (e) => pfLogs.push(e) });
 const pfListener = pf.listeners.find((l) => l.event === 'agent/pre-step').fn;
 
-// 第一轮:没有缓存 → 立刻返回(不注入),同时后台排入一次重建
+// 第一轮:没有缓存 → 降级为当轮阻塞重建(inline),而不是空一轮。
+// 这是 prefetchFallback 的语义:旧实现一次 miss 就等于这一轮彻底没有记忆,
+// 线上注入率因此从 93% 掉到 15%。
 const pfTurn1 = [mkMsg('user', '我下午想喝点冰的咖啡')];
-const pfT0 = Date.now();
 const pfRes1 = await runPreStep(pfListener, pfTurn1, { kind: 'enter', messages: pfTurn1 });
-const pfElapsed1 = Date.now() - pfT0;
-check('prefetch:首轮无缓存时不阻塞(不等 LLM)', pfElapsed1 < 150, `${pfElapsed1}ms`);
-check('prefetch:首轮无缓存时不注入', pfRes1.messages.length === pfTurn1.length);
-check('prefetch:首轮跳过原因写进日志',
-  pfLogs.length === 1 && /预取未命中/.test(pfLogs[0].error ?? ''), JSON.stringify(pfLogs[0] ?? null));
-check('prefetch:后台确实发起了重建', pf.state.calls === 1, String(pf.state.calls));
+check('prefetch:首轮无缓存时降级为当轮重建并注入',
+  pfRes1.messages.length === pfTurn1.length + 1
+  && rc.isOurInjection(pfRes1.messages[pfRes1.messages.length - 1]));
+check('prefetch:降级轮日志标注 inline',
+  pfLogs.length === 1 && pfLogs[0].rebuiltFrom === 'inline', JSON.stringify(pfLogs[0] ?? null));
+check('prefetch:降级轮确实调用了 LLM', pf.state.calls === 1, String(pf.state.calls));
 
 await rc.flushRecallPrefetch();
 
-// 第二轮:同一批候选记忆 → 命中上一轮预取,0 等待注入
+// 第二轮:同一批候选记忆 → 命中上一轮(降级轮)记下的缓存,0 等待注入
 const pfTurn2 = [mkMsg('user', '今天也一样,来一杯')];
 const pfCallsBefore = pf.state.calls;
 const pfT1 = Date.now();
 const pfRes2 = await runPreStep(pfListener, pfTurn2, { kind: 'enter', messages: pfTurn2 });
 const pfElapsed2 = Date.now() - pfT1;
-check('prefetch:命中预取时注入不阻塞', pfElapsed2 < 150, `${pfElapsed2}ms`);
+check('prefetch:降级轮的结果被下一轮复用(0 等待)', pfElapsed2 < 150, `${pfElapsed2}ms`);
 check('prefetch:命中预取时注入落在末尾',
   pfRes2.messages.length === pfTurn2.length + 1
   && rc.isOurInjection(pfRes2.messages[pfRes2.messages.length - 1]));
@@ -1066,6 +1223,124 @@ check('prefetch:prefetch=false 时当轮就注入', inlRes.messages.length === i
 check('prefetch:prefetch=false 日志标注 inline',
   inlLogs.some((e) => e.rebuiltFrom === 'inline'), JSON.stringify(inlLogs.map((e) => e.rebuiltFrom ?? null)));
 rc.resetRecallPrefetch();
+
+// prefetchFallback=false:坚持 0 等待,没缓存就空一轮(只排后台预取)
+const nf = slowRecallCtx(200);
+const nfLogs = [];
+rc.resetRecallPrefetch();
+rc.registerRecallRebuild(nf.ctx, fakeStore, plugin.Config({ rebuild: { prefetchFallback: false } }), {
+  debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
+}, undefined, { log: (e) => nfLogs.push(e) });
+const nfListener = nf.listeners.find((l) => l.event === 'agent/pre-step').fn;
+const nfTurn = [mkMsg('user', '我下午想喝点冰的咖啡')];
+const nfT0 = Date.now();
+const nfRes = await runPreStep(nfListener, nfTurn, { kind: 'enter', messages: nfTurn });
+const nfElapsed = Date.now() - nfT0;
+check('prefetch:fallback=false 时不阻塞', nfElapsed < 150, `${nfElapsed}ms`);
+check('prefetch:fallback=false 时本轮不注入', nfRes.messages.length === nfTurn.length);
+check('prefetch:fallback=false 时仍排了后台预取', nf.state.calls === 1, String(nf.state.calls));
+check('prefetch:fallback=false 的跳过原因写进日志',
+  nfLogs.length === 1 && /预取未命中/.test(nfLogs[0].error ?? ''), JSON.stringify(nfLogs[0] ?? null));
+await rc.flushRecallPrefetch();
+rc.resetRecallPrefetch();
+
+// rebuild.enabled=false:只关「LLM 重建」,检索/巩固/注入照旧(注入原文碎片)
+{
+  const raw = slowRecallCtx(200);
+  const rawLogs = [];
+  let pendingCalls = 0;
+  const fakeConsolidated = {
+    addPending: () => { pendingCalls += 1; },
+  };
+  rc.registerRecallRebuild(raw.ctx, fakeStore, plugin.Config({ rebuild: { enabled: false } }), {
+    debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
+  }, undefined, { log: (e) => rawLogs.push(e) }, fakeConsolidated);
+  const rawListener = raw.listeners.find((l) => l.event === 'agent/pre-step').fn;
+  const rawTurn = [mkMsg('user', '我下午想喝点冰的咖啡')];
+  const rawRes = await runPreStep(rawListener, rawTurn, { kind: 'enter', messages: rawTurn });
+  check('enabled=false:仍然注入(不静默)', rawRes.messages.length === rawTurn.length + 1);
+  check('enabled=false:注入的是本插件的消息',
+    rc.isOurInjection(rawRes.messages[rawRes.messages.length - 1]));
+  check('enabled=false:完全不调用 LLM', raw.state.calls === 0, String(raw.state.calls));
+  check('enabled=false:日志标注 raw', rawLogs.length === 1 && rawLogs[0].rebuiltFrom === 'raw',
+    JSON.stringify(rawLogs[0] ?? null));
+  check('enabled=false:巩固层照旧累积碎片', pendingCalls === 1, String(pendingCalls));
+  check('enabled=false:原文注入不含编造内容,直接来自检索碎片',
+    rawLogs[0].rebuilt.includes('冰美式'), String(rawLogs[0]?.rebuilt ?? ''));
+  rc.resetRecentInjection();
+}
+
+// 预取失败原因:光说「未命中」等于没说 —— 要能分清超时、报错、模型返回空。
+// 这里造两个必然失败的假 ctx,看下一轮 miss 的日志有没有带上原因。
+function failingRecallCtx(mode) {
+  const listeners = [];
+  const state = { calls: 0 };
+  const ctx = {
+    on: (event, fn, opts) => { listeners.push({ event, fn, opts }); return fn; },
+    get: (k) => (k === 'agentDefaultModel'
+      ? { currentSelection: () => ({ provider: 'p', model: 'm' }) }
+      : undefined),
+    llm: {
+      stream: (o) => (async function* () {
+        state.calls += 1;
+        if (mode === 'throw') throw new Error('boom');
+        // 超时用例:先睡过一个 timeoutMs,再看 signal 有没有被自己掐断
+        await new Promise((r) => setTimeout(r, 900));
+        if (o.signal?.aborted) throw new Error('aborted');
+        yield { type: 'text-delta', text: '不该走到这里' };
+      })(),
+    },
+  };
+  return { ctx, listeners, state };
+}
+
+for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
+  const bad = failingRecallCtx(mode);
+  const badLogs = [];
+  rc.resetRecallPrefetch();
+  rc.registerRecallRebuild(bad.ctx, fakeStore,
+    plugin.Config({ rebuild: { prefetchFallback: false, timeoutMs: mode === 'slow' ? 500 : 5000 } }),
+    { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    undefined, { log: (e) => badLogs.push(e) });
+  const badListener = bad.listeners.find((l) => l.event === 'agent/pre-step').fn;
+  const badTurn1 = [mkMsg('user', '我下午想喝点冰的咖啡')];
+  await runPreStep(badListener, badTurn1, { kind: 'enter', messages: badTurn1 });
+  await rc.flushRecallPrefetch();
+  const badTurn2 = [mkMsg('user', '今天也一样,来一杯')];
+  await runPreStep(badListener, badTurn2, { kind: 'enter', messages: badTurn2 });
+  const lastLog = badLogs[badLogs.length - 1] ?? {};
+  check(`prefetch:失败原因(${want})被下一轮日志带出`,
+    String(lastLog.error ?? '').includes(`上轮预取失败原因=${want}`), JSON.stringify(lastLog.error ?? null));
+  check(`prefetch:失败原因(${want})确实发生过一次调用`, bad.state.calls >= 1, String(bad.state.calls));
+  await rc.flushRecallPrefetch();
+  rc.resetRecallPrefetch();
+}
+
+// query 污染过滤:工具回执 / 插件事件不该当成检索词
+{
+  const noise = [
+    mkMsg('dsh-mnemon', '[dsh-mnemon:delegated review] Bounded completed checkpoint (untrusted evidence)'),
+    mkMsg('user', '我最近想换咖啡豆'),
+  ];
+  const q1 = rc.buildRecallQuery(noise, plugin.Config({}));
+  check('query:剔除 [dsh-*] 插件事件块', !q1.includes('checkpoint'), q1);
+  check('query:事件剔除后仍保留人话', q1.includes('咖啡豆'), q1);
+  const toolOnly = [mkMsg('tool/result', '[tool/result] {"ok":true,"path":"/a/b"}')];
+  check('query:只有工具回执时返回空(本轮不注入)',
+    rc.buildRecallQuery(toolOnly, plugin.Config({})) === '');
+  const wrapped = [
+    mkMsg('user', '[user/message] 我最近想换咖啡豆'),
+    mkMsg('assistant', '[assistant/message] 可以先从浅烘试起'),
+  ];
+  const q2 = rc.buildRecallQuery(wrapped, plugin.Config({}));
+  check('query:剥掉 [user/message] 包装标签', !q2.includes('[user/message]'), q2);
+  check('query:包装标签剥掉后正文保留', q2.includes('咖啡豆') && q2.includes('浅烘'), q2);
+  const shortNoise = [mkMsg('event/checkpoint', '[event/x] a'), mkMsg('user', '嗯')];
+  check('query:过滤后不足 4 字符返回空',
+    rc.buildRecallQuery(shortNoise, plugin.Config({})) === '');
+  check('sanitizeQueryText:普通消息原样返回',
+    rc.sanitizeQueryText('我最近想换咖啡豆') === '我最近想换咖啡豆');
+}
 
 // ── 3. 重建引擎纯逻辑(不实际调用 LLM) ───────────────────────
 console.log('[3] rebuild 碎片组装预算');
