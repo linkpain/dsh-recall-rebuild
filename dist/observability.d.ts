@@ -19,6 +19,8 @@ export interface RebuildLogEntry {
     rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
     /** 重建正文是否因超 maxOutputChars 被截断(截断率是「最大长度是否够用」的唯一信号)。 */
     truncated?: boolean;
+    /** 是否为超时抢救出的半截结果:内容真实但没写完(与 truncated 是两件事)。 */
+    partial?: boolean;
     error?: string;
 }
 interface Stats {
@@ -28,6 +30,7 @@ interface Stats {
     injected: number;
     replaced: number;
     truncated: number;
+    partial: number;
     errors: number;
     lastRoundAt: string;
 }
@@ -68,6 +71,7 @@ export declare class RebuildLogger {
         latencyMs: number;
         rebuiltFrom?: 'prefetch' | 'inline' | 'raw';
         truncated?: boolean;
+        partial?: boolean;
         error?: string;
         fragments?: string[];
     }): void;

@@ -16,9 +16,11 @@
   - `rebuild.timeoutMs` 默认 2800 → **8000**;
   - 新增 `rebuild.prefetchFallback`(默认 `true`):预取未命中时**当轮阻塞补做一次重建**,而不是直接跳过注入;
   - 预取缓存 TTL 10 → **30 分钟**(实测相邻两轮间隔 p50 9.1 分钟、p90 55.6 分钟,10 分钟窗口过窄);
-  - 新增「近似命中」:相邻两轮的记忆 id 集合只有 35% 完全相同、Jaccard 中位 0.67,严格按 id 精确匹配的理论上限就是 35%。现在 id 集合 Jaccard ≥ 0.3 且 10 分钟内的条目也算命中,同时仍会补排一次精确键。
+  - 新增「近似命中」:相邻两轮的记忆 id 集合只有 35% 完全相同、Jaccard 中位 0.67,严格按 id 精确匹配的理论上限就是 35%。现在 id 集合 Jaccard ≥ 0.2 且 20 分钟内的条目也算命中,同时仍会补排一次精确键。
+  这两个门槛是拿 76 轮真实日志回放标定的:按旧参数(0.3 / 10 分钟)精确 31.6% + 近似 7.9%,还有 60.5% 的轮次要回落到阻塞重建;放宽到 0.2 / 20 分钟是精确 31.6% + 近似 21.1%,只剩 47.4% 阻塞。再往下(0.15 / 30 分钟)只多 2.6 个百分点,却会把「只有边缘几条重合」的旧重建也判成命中 —— 那种回忆讲的是上一个话题。
 - **`rebuild.enabled=false` 的语义与文档相反**。原实现是 `if (!store.ok || !cfg.rebuild.enabled) return decision;` —— 整段 pre-step 直接返回,连检索、巩固碎片累积、日志全都停掉,插件静默成空气。现在只跳过 LLM 重建,注入检索到的**原文碎片**,巩固照常累积。
 - **检索 query 被工具输出污染**(实测 28% 的轮次)。`buildRecallQuery` 原来只剔除本插件与 `plugin:memory` 的注入,对 `[tool/result]`、`[event/...]`、`[dsh-...]` 这类 checkpoint/工具事件毫无过滤,等于拿工具输出当检索词。现在这些前缀直接丢弃,并且空白 query 不再触发检索。
+- **超时不再把已经生成的文字扔掉**。`streamText` 改成边收边写进外部 sink,被 abort 时抢救已生成的部分;不足 60 字才判定为「没写完什么」,否则照常注入并标记 `partial`。线上 44 次阻塞重建里有 11 次(25%)正好落在 8 秒档,那些轮次原本是「白等 8 秒 + 什么都拿不到」。
 - **注入被截断**(旧默认 600 字时 32% 的注入正好卡在上限)。`rebuild.maxOutputChars` 600 → **800**,并在 prompt 里要求「碎片讲同一件事就合并成一处说」;`RebuildResult` 增加 `truncated` 标志,日志据此可统计真实截断率。
 
 ### Changed
@@ -31,7 +33,7 @@
 
 ### Added
 
-- 日志新增 `rebuiltFrom: 'raw'`、`truncated` 字段与 `stats.truncated` 计数。
+- 日志新增 `rebuiltFrom: 'raw'`、`truncated` / `partial` 字段与 `stats.truncated` / `stats.partial` 计数。`partial` 记的是「超时抢救出的半截结果」——它和 `truncated`(超长被截)是两件事,混在一起就分不清「模型话多」还是「模型没说完」。
 - 预取未命中的跳过原因改为可区分「降级重建」与「按配置跳过」,并带上**上轮预取失败原因**:`rebuildMemory` 新增第 7 个可选参数 `diag`,填 `'noroute' | 'empty' | 'timeout' | 'error'`;`recall.ts` 用 `takePrefetchFailure(key)` 取出并写进跳过日志。以前 401 条日志里只知道「没命中」,分不清是模型超时还是没配模型。
 - `confidenceStats()` + 巩固结束时**置信度饱和告警**:顶格(≥0.95)条目占比超过 `SATURATION_MAX_RATIO`(30%)就打 warn,并提示检查 `TOUCH_CONFIDENCE_GAIN` 是否又被调大。只告警不改分 —— 悄悄压分会让可信度失去可追溯性。中位数在偶数个条目时取中间两数均值,否则像 `[0.4,0.5,0.95,0.95]` 这种双峰会被 `sorted[n/2]` 报成 0.95。
 - `test:eval` 新增 **query 污染回归**:把 `[dsh-mnemon:delegated review] Bounded completed checkpoint ...` 拼到真实用户消息前面,断言噪声不进 query、召回率不退化(干净 80.0% → 混入 80.0%)。

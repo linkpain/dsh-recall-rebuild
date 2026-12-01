@@ -15,6 +15,8 @@ export interface RebuildResult {
     sourceIds: string[];
     /** 是否因超 maxOutputChars 被截断(日志据此统计截断率,正文已带引流后缀)。 */
     truncated?: boolean;
+    /** 是否为超时抢救出来的半截结果(内容真实但没写完)。 */
+    partial?: boolean;
 }
 export interface ModelRoute {
     provider: string;

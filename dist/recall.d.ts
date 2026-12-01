@@ -81,6 +81,18 @@ export declare function sanitizeQueryText(raw: string): string;
 export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: RecallRebuildConfig): string;
 /** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
 export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null): string;
+/**
+ * 近似命中:同一用户、足够新、且候选记忆重叠度够高时,复用上一次预取。
+ *
+ * 为什么需要这一档:候选 id 集合每轮都在变(实测相邻两轮 Jaccard 中位 0.67、
+ * 只有 35% 完全相同),严格按 id 集合匹配的命中率上限就是那个 35%。
+ * 若 miss 一律回落到阻塞式重建,绝大多数轮次又要干等 6 秒 —— 这正是预取要消除的东西。
+ * 近似命中用「同一批候选的绝大部分」换 0 等待:重叠度 ≥30% 说明讲的是同一件事,
+ * 重建出的回忆即使依据略旧也仍然切题;同时照常为**精确键**排一次后台重建,
+ * 让下一轮能落到第一档。
+ */
+export declare const PREFETCH_APPROX_TTL_MS: number;
+export declare const PREFETCH_APPROX_OVERLAP = 0.2;
 /** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */
 export declare function flushRecallPrefetch(): Promise<void>;
 /** 取一个键上次预取的失败原因(没有则 undefined)。 */

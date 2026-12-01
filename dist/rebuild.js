@@ -1,6 +1,11 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 /** 超预算截断时追加的引流后缀(见 rebuildMemory 里的截断处)。 */
 const TRUNCATE_HINT = '…(已截断)';
+/**
+ * 超时抢救的最低字数。低于这个量级多半是刚开口(「你上次提到」),
+ * 没有信息量,不如老老实实报「本轮没有记忆」。
+ */
+const PARTIAL_MIN_CHARS = 60;
 const REBUILD_SYSTEM = `你是长期记忆重建器,服务于一位用户的日常对话助手。
 
 现在,当前对话触发了对过往记忆的回忆,下面给出一批从记忆库检索到的真实记忆碎片。
@@ -44,7 +49,7 @@ function buildFragments(memories, opts) {
     }
     return frags;
 }
-async function streamText(ctx, route, system, user, opts, signal) {
+async function streamText(ctx, route, system, user, opts, signal, sink) {
     const stream = ctx.llm.stream({
         provider: route.provider,
         model: route.model,
@@ -59,13 +64,12 @@ async function streamText(ctx, route, system, user, opts, signal) {
         maxTokens: opts.maxTokens,
         signal,
     });
-    let text = '';
     for await (const chunk of stream) {
         if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
-            text += chunk.text;
+            sink.text += chunk.text;
         }
     }
-    return text;
+    return sink.text;
 }
 /**
  * 执行一次重建式回忆。任何失败(无路由/超时/流中断/空输出)返回 undefined,
@@ -97,9 +101,10 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         timedOut = true;
         ac.abort();
     }, opts.timeoutMs);
+    const sink = { text: '' };
     try {
-        const text = await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal);
-        const raw = (text ?? '').trim();
+        await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal, sink);
+        const raw = sink.text.trim();
         if (!raw) {
             if (diag)
                 diag.reason = timedOut ? 'timeout' : 'empty';
@@ -114,6 +119,18 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated };
     }
     catch (err) {
+        // 超时也要抢救:模型已经吐出来的那部分是真话,只是没说完。
+        // 线上 44 次阻塞重建里有 11 次(25%)落在 8 秒档 —— 那时候往往已经写了几百字,
+        // 直接丢掉换成「本轮无记忆」是最差的选择:代价已经付了,收益却全扔。
+        const partial = sink.text.trim();
+        if (timedOut && partial.length >= PARTIAL_MIN_CHARS) {
+            const truncated = partial.length > opts.maxOutputChars;
+            const trimmed = truncated
+                ? `${partial.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
+                : partial;
+            logger.info(`[recall-rebuild] 重建超时,保留已生成的 ${partial.length} 字`);
+            return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated, partial: true };
+        }
         if (diag)
             diag.reason = timedOut ? 'timeout' : 'error';
         logger.warn(`[recall-rebuild] 重建调用失败(跳过本轮): ${err instanceof Error ? err.message : String(err)}`);

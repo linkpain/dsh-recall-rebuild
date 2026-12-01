@@ -179,8 +179,13 @@ function takePrefetch(key) {
  * 重建出的回忆即使依据略旧也仍然切题;同时照常为**精确键**排一次后台重建,
  * 让下一轮能落到第一档。
  */
-const PREFETCH_APPROX_TTL_MS = 10 * 60_000;
-const PREFETCH_APPROX_OVERLAP = 0.3;
+// 门槛用 76 轮真实日志回放标定过(按当前实现模拟各档命中率):
+//   0.3 / 10 分钟  → 精确 31.6% + 近似 7.9%,剩 60.5% 要回落到阻塞重建;
+//   0.2 / 20 分钟  → 精确 31.6% + 近似 21.1%,只剩 47.4% 阻塞。
+// 再往下放宽(0.15 / 30 分钟)只多换 2.6 个百分点,却会把「只有边缘几条重合」
+// 的旧重建也当成命中 —— 那种回忆讲的是上一个话题,注入错内容比多等 6 秒更糟。
+export const PREFETCH_APPROX_TTL_MS = 20 * 60_000;
+export const PREFETCH_APPROX_OVERLAP = 0.2;
 function takeApproxPrefetch(userKey, memories) {
     if (prefetchCache.size === 0 || memories.length === 0)
         return undefined;
@@ -618,7 +623,7 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                 messages = appendInjection(decision.messages, injection);
             }
             if (obsLog)
-                obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, truncated: rebuilt.truncated, latencyMs: Date.now() - startedAt });
+                obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, truncated: rebuilt.truncated, partial: rebuilt.partial, latencyMs: Date.now() - startedAt });
             // 必须展开 decision:startsRequestSeries 等字段由宿主/其它监听器设置,
             // 只返回 { kind, messages } 会把它们丢掉(宿主文档明确要求 spread)。
             return { ...decision, messages };

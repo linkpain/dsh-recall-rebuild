@@ -17,6 +17,8 @@ export interface RebuildResult {
   sourceIds: string[];
   /** 是否因超 maxOutputChars 被截断(日志据此统计截断率,正文已带引流后缀)。 */
   truncated?: boolean;
+  /** 是否为超时抢救出来的半截结果(内容真实但没写完)。 */
+  partial?: boolean;
 }
 
 export interface ModelRoute {
@@ -38,6 +40,12 @@ export interface RebuildDiagnostics {
 
 /** 超预算截断时追加的引流后缀(见 rebuildMemory 里的截断处)。 */
 const TRUNCATE_HINT = '…(已截断)';
+
+/**
+ * 超时抢救的最低字数。低于这个量级多半是刚开口(「你上次提到」),
+ * 没有信息量,不如老老实实报「本轮没有记忆」。
+ */
+const PARTIAL_MIN_CHARS = 60;
 
 const REBUILD_SYSTEM = `你是长期记忆重建器,服务于一位用户的日常对话助手。
 
@@ -84,6 +92,13 @@ function buildFragments(memories: MemoryRecord[], opts: RebuildOptions): string[
   return frags;
 }
 
+/**
+ * 边收边写进外部 sink:超时 abort 会让 for-await 抛异常,函数里的局部变量随之丢失。
+ * 线上实测有 25% 的重建正好落在 8 秒档,那一整段已经生成的文字若随异常一起扔掉,
+ * 用户看到的就是「这轮没有记忆」——而实际上模型已经说完了七成。
+ */
+interface TextSink { text: string }
+
 async function streamText(
   ctx: Context,
   route: ModelRoute,
@@ -91,6 +106,7 @@ async function streamText(
   user: string,
   opts: RebuildOptions,
   signal: AbortSignal,
+  sink: TextSink,
 ): Promise<string> {
   const stream = (ctx as unknown as { llm: { stream(o: Record<string, unknown>): unknown } }).llm.stream({
     provider: route.provider,
@@ -106,13 +122,12 @@ async function streamText(
     maxTokens: opts.maxTokens,
     signal,
   });
-  let text = '';
   for await (const chunk of stream as AsyncIterable<{ type?: string; text?: unknown }>) {
     if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
-      text += chunk.text;
+      sink.text += chunk.text;
     }
   }
-  return text;
+  return sink.text;
 }
 
 /**
@@ -151,9 +166,10 @@ export async function rebuildMemory(
     timedOut = true;
     ac.abort();
   }, opts.timeoutMs);
+  const sink: TextSink = { text: '' };
   try {
-    const text = await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal);
-    const raw = (text ?? '').trim();
+    await streamText(ctx, route, REBUILD_SYSTEM, user, opts, ac.signal, sink);
+    const raw = sink.text.trim();
     if (!raw) {
       if (diag) diag.reason = timedOut ? 'timeout' : 'empty';
       return undefined;
@@ -166,6 +182,18 @@ export async function rebuildMemory(
       : raw;
     return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated };
   } catch (err) {
+    // 超时也要抢救:模型已经吐出来的那部分是真话,只是没说完。
+    // 线上 44 次阻塞重建里有 11 次(25%)落在 8 秒档 —— 那时候往往已经写了几百字,
+    // 直接丢掉换成「本轮无记忆」是最差的选择:代价已经付了,收益却全扔。
+    const partial = sink.text.trim();
+    if (timedOut && partial.length >= PARTIAL_MIN_CHARS) {
+      const truncated = partial.length > opts.maxOutputChars;
+      const trimmed = truncated
+        ? `${partial.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
+        : partial;
+      logger.info(`[recall-rebuild] 重建超时,保留已生成的 ${partial.length} 字`);
+      return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated, partial: true };
+    }
     if (diag) diag.reason = timedOut ? 'timeout' : 'error';
     logger.warn(`[recall-rebuild] 重建调用失败(跳过本轮): ${err instanceof Error ? err.message : String(err)}`);
     return undefined;

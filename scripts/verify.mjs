@@ -1239,6 +1239,10 @@ const nfElapsed = Date.now() - nfT0;
 check('prefetch:fallback=false 时不阻塞', nfElapsed < 150, `${nfElapsed}ms`);
 check('prefetch:fallback=false 时本轮不注入', nfRes.messages.length === nfTurn.length);
 check('prefetch:fallback=false 时仍排了后台预取', nf.state.calls === 1, String(nf.state.calls));
+// 近似命中的两个门槛是拿真实日志回放标定的,别随手改大:改大等于把「上一个话题」
+// 的重建误当成命中,注入内容跑题;改小则 miss 变多、又回到动辄 6 秒的阻塞等待。
+check('prefetch:近似命中重叠门槛是 0.2', rc.PREFETCH_APPROX_OVERLAP === 0.2, String(rc.PREFETCH_APPROX_OVERLAP));
+check('prefetch:近似命中窗口是 20 分钟', rc.PREFETCH_APPROX_TTL_MS === 20 * 60_000, String(rc.PREFETCH_APPROX_TTL_MS));
 check('prefetch:fallback=false 的跳过原因写进日志',
   nfLogs.length === 1 && /预取未命中/.test(nfLogs[0].error ?? ''), JSON.stringify(nfLogs[0] ?? null));
 await rc.flushRecallPrefetch();
@@ -1314,6 +1318,45 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
   check(`prefetch:失败原因(${want})确实发生过一次调用`, bad.state.calls >= 1, String(bad.state.calls));
   await rc.flushRecallPrefetch();
   rc.resetRecallPrefetch();
+}
+
+// 超时抢救:模型已经吐出几百字后被 abort,那几百字是真话,不该连人带桶倒掉。
+// 线上 44 次阻塞重建里有 11 次(25%)正好落在 8 秒档。
+{
+  const { rebuildMemory } = await import(`${distUrl}rebuild.js`);
+  const mkCtx = (chunks, delayMs) => ({
+    get: (k) => (k === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    llm: {
+      // 真实的模型流会在 signal 被 abort 时抛 AbortError,假流也必须照做 ——
+      // 否则测的是「假流跑完了」,根本走不到超时分支。
+      stream: (o) => (async function* () {
+        for (const c of chunks) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          if (o.signal?.aborted) throw new Error('aborted');
+          yield { type: 'text-delta', text: c };
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        if (o.signal?.aborted) throw new Error('aborted');
+        yield { type: 'text-delta', text: '' };
+      })(),
+    },
+  });
+  const mems = [
+    { id: 'm1', content: '用户喜欢喝冰美式咖啡', type: 'preference', sceneName: '咖啡', family: '', priority: 5, timestampStr: '' },
+  ];
+  const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const opts = { ...plugin.Config({ rebuild: { timeoutMs: 500 } }).rebuild };
+  const diag = {};
+  const longChunk = '你上次说工作日的下午总要来一杯冰美式,楼下那家星巴克你已经熟了,店员会先问一句还是老样子吗。';
+  const salvaged = await rebuildMemory(mkCtx([longChunk, longChunk], 80), mems, '咖啡', opts, undefined, quiet, diag);
+  check('rebuild:超时保留已生成的正文', Boolean(salvaged && salvaged.text.length > 60),
+    JSON.stringify(salvaged?.text?.slice(0, 20) ?? null));
+  check('rebuild:抢救结果标记 partial', salvaged?.partial === true);
+  check('rebuild:抢救时 diag 不报 timeout(因为没失败)', diag.reason === undefined, String(diag.reason));
+  const diagShort = {};
+  const tooShort = await rebuildMemory(mkCtx(['嗯'], 80), mems, '咖啡', opts, undefined, quiet, diagShort);
+  check('rebuild:太短(不足 60 字)不抢救,仍返回 undefined', tooShort === undefined);
+  check('rebuild:太短时 diag 记为 timeout', diagShort.reason === 'timeout', String(diagShort.reason));
 }
 
 // query 污染过滤:工具回执 / 插件事件不该当成检索词

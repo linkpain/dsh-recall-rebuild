@@ -449,7 +449,7 @@ flowchart LR
 - [x] 识海 17 源配色分组(11 类 → 22 类,按色族区分,图例只显示前 7 类、其余合并)—— v0.1.24;
 - [x] 稠密向量通道(读上游插件自己算好的 `.vec` 边车做邻居扩展;不引入模型、不联网、零依赖);
 - [x] 性能与延迟(识海原始层连线改扁平稀疏余弦,1200 条 8.0s → 0.24s;重建移出 `agent/pre-step` 改下一轮预取;修原始层「先取最老 N 条再挑最新」的双截断)—— v0.1.25;
-- [x] 修 v0.1.25 的注入率回退:预取未命中时降级为当轮阻塞重建(`rebuild.prefetchFallback`),`timeoutMs` 2800 → 8000(实测 p50 6.4s,2800 让全部重建超时),预取 TTL 10 → 30 分钟 + 相似 id 集合的近似命中 —— v0.1.26;
+- [x] 修 v0.1.25 的注入率回退:预取未命中时降级为当轮阻塞重建(`rebuild.prefetchFallback`),`timeoutMs` 2800 → 8000(实测 p50 6.4s,2800 让全部重建超时),预取 TTL 10 → 30 分钟 + 相似 id 集合的近似命中(Jaccard ≥ 0.2 / 20 分钟内)—— v0.1.26;
 - [x] 修 `rebuild.enabled=false` 的语义(原实现整段跳过,连巩固与检索都不再发生;现只降级为原文注入)、检索 query 过滤工具输出污染(`[tool/...]`/`[event/...]`/`[dsh-...]` 前缀)—— v0.1.26;
 - [x] 巩固层可信度:命中抬升 0.05 → 0.02(原值让 74% 的记忆顶在 0.95 上限)、同前缀簇合并、跨轮语义补边、容量淘汰按 keepScore 而非纯时间 —— v0.1.26;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
@@ -476,7 +476,7 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(346 条运行时断言)
+npm test                  # build + scripts/verify.mjs(353 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
 npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)

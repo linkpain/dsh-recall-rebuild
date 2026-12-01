@@ -28,6 +28,7 @@ export class RebuildLogger {
         injected: 0,
         replaced: 0,
         truncated: 0,
+        partial: 0,
         errors: 0,
         lastRoundAt: '',
     };
@@ -69,6 +70,8 @@ export class RebuildLogger {
             this.stats.replaced += 1;
         if (partial.truncated)
             this.stats.truncated += 1;
+        if (partial.partial)
+            this.stats.partial += 1;
         if (partial.error)
             this.stats.errors += 1;
         this.stats.lastRoundAt = new Date().toISOString();
@@ -91,6 +94,7 @@ export class RebuildLogger {
             latencyMs: partial.latencyMs,
             ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
             ...(partial.truncated ? { truncated: true } : {}),
+            ...(partial.partial ? { partial: true } : {}),
             ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
         };
         try {
