@@ -24,8 +24,12 @@ if (!fs.existsSync(target)) {
 }
 
 let n = 0;
-// 目录整体镜像:产物(dist)与前端资源(ui)
-for (const sub of ['ui', 'dist']) {
+// 目录整体镜像:产物(dist)、前端资源(ui)与客户端 bundle(lib)
+//
+// lib/ 必须在内:宿主通过 package.json 的 exports['./client'] 读 lib/client.js 装配
+// 侧边栏面板与设置页,漏掉它副本会一直跑旧的客户端 bundle —— 而服务端代码是新的,
+// 表现为「功能在、入口不在」。这个文件不在 tsc 产物里(手写预编译单文件),最容易被忘。
+for (const sub of ['ui', 'dist', 'lib']) {
   const src = path.join(root, sub);
   if (!fs.existsSync(src)) continue;
   const walk = (d, base = '') =>
