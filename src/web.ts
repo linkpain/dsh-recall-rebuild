@@ -24,6 +24,8 @@ import { effectiveWeight, evictByScore, keepScore } from './consolidated.js';
 import type { LoggerLike, MemoryRecord, MemoryStore } from './store.js';
 import { buildCharNgramVector } from './store.js';
 import { toEpochMs } from './sources/kit.js';
+import { getByPath, readOverride, SETTING_FIELDS, validateOverride, writeOverride } from './settings-override.js';
+import type { RecallRebuildConfig } from './config.js';
 
 /** 路由前缀:页面 /recall-rebuild/sea/,数据 /recall-rebuild/sea/data。 */
 export const SEA_ROUTE_PREFIX = '/recall-rebuild';
@@ -363,7 +365,26 @@ export interface SeaWebOptions {
   perspective?: 'soft' | 'strong';
   /** 3D 纵向裂。 */
   fissure?: boolean;
+  /** 设置页:没配就不挂 /settings/ 路由(设置页会 404)。 */
+  settings?: SettingsWebOptions;
   logger: LoggerLike;
+}
+
+/**
+ * 设置页的服务端参数。
+ *
+ * 只给「读当前值」和「写覆盖文件」两件事:插件本身没有写回宿主 cordis 配置的通道,
+ * 所以设置页保存的是插件自己目录下的一份覆盖层,重启后由 apply 合并生效。
+ */
+export interface SettingsWebOptions {
+  /** 覆盖文件所在目录(<DSH_HOME>/recall-rebuild)。 */
+  dir: string;
+  /** 当前生效的配置(已合并覆盖层),用于回显。 */
+  config: () => RecallRebuildConfig;
+  /** 宿主原始配置(未合并覆盖层),用于显示「改前是什么」。 */
+  baseConfig?: () => RecallRebuildConfig;
+  /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
+  stats?: () => object;
 }
 
 interface WebServerLike {
@@ -386,7 +407,8 @@ export function mountSeaWeb(
   getStores: () => { consolidated: ConsolidatedStore; memory: MemoryStore },
   opts: SeaWebOptions,
 ): void {
-  if (!opts.enabled) return;
+  // 识海关了但设置页还要用:两者共用同一条 prefix 路由,任一开启就得挂载。
+  if (!opts.enabled && !opts.settings) return;
   const host = ctx as unknown as {
     inject(deps: string[], cb: (child: any) => void): unknown;
   };
@@ -446,13 +468,17 @@ function mountRoutes(
         res.end('forbidden');
         return;
       }
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        res.writeHead(405, { allow: 'GET, HEAD' });
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const rel = url.pathname.replace(new RegExp(`^${SEA_ROUTE_PREFIX}`), '') || '/';
+
+      // 写入口只有一个:设置页保存。其余一律只读 —— 这一层绝不能变成
+      // 「任何本机网页都能改插件配置」的通道,所以先按路径放行、再按方法判断。
+      const isWrite = req.method === 'POST' && rel === '/settings/save';
+      if (req.method !== 'GET' && req.method !== 'HEAD' && !isWrite) {
+        res.writeHead(405, { allow: 'GET, HEAD, POST' });
         res.end();
         return;
       }
-      const url = new URL(req.url ?? '/', 'http://localhost');
-      const rel = url.pathname.replace(new RegExp(`^${SEA_ROUTE_PREFIX}`), '') || '/';
 
       // 数据端点:/recall-rebuild/sea/data(sea-app.js 的 fetch('./data?source=raw'))
       if (rel === '/sea/data' || rel === '/data') {
@@ -461,13 +487,57 @@ function mountRoutes(
         return;
       }
 
-      // 静态资源:只允许 /sea/ 下的文件,其它路径一律 404
-      if (rel !== '/sea' && !rel.startsWith('/sea/')) {
+      // 设置页数据:字段清单 + 当前生效值 + 覆盖层里存的值 + 运行统计
+      if (rel === '/settings/data' && opts.settings) {
+        writeJson(res, req.method === 'HEAD', settingsPayload(opts.settings));
+        return;
+      }
+
+      // 设置页保存:body 是 { values: { 'rebuild.enabled': false, ... } }
+      if (rel === '/settings/save' && opts.settings) {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' });
+          res.end();
+          return;
+        }
+        const body = await readJsonBody(req, 64 * 1024);
+        if (body === undefined) {
+          writeError(res, 400, '请求体不是合法 JSON,或超过 64KB');
+          return;
+        }
+        const merged: Record<string, boolean | number | string> = { ...readOverride(opts.settings.dir) };
+        const incoming = (body as any)?.values;
+        const { patch, errors } = validateOverride(incoming);
+        if (errors.length > 0) {
+          writeError(res, 400, errors.join('; '));
+          return;
+        }
+        // reset: true 时整体清空该字段的覆盖(回到 cordis 配置的值)
+        const resetKeys: string[] = Array.isArray((body as any)?.reset) ? (body as any).reset : [];
+        for (const key of resetKeys) delete merged[key];
+        for (const [key, value] of Object.entries(patch)) merged[key] = value;
+        try {
+          const count = writeOverride(opts.settings.dir, merged);
+          writeJson(res, false, { ok: true, saved: count, restartRequired: true });
+        } catch (err) {
+          writeError(res, 500, `写入失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
+
+      // 静态资源:只允许 /sea/ 与 /settings/ 下的文件,其它路径一律 404
+      const isSea = opts.enabled && (rel === '/sea' || rel.startsWith('/sea/'));
+      const isSettings = !!opts.settings && (rel === '/settings' || rel.startsWith('/settings/'));
+      if (!isSea && !isSettings) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('not found');
         return;
       }
-      const inner = rel.slice('/sea'.length).replace(/^\//, '');
+      // resolveUiFile 的空路径会回落到 sea.html,设置页不能借用那条回落,
+      // 所以这里自己拼默认页名。
+      const inner = isSea
+        ? rel.slice('/sea'.length).replace(/^\//, '')
+        : (rel.slice('/settings'.length).replace(/^\//, '') || 'settings.html');
       const file = resolveUiFile(inner);
       if (!file.ok) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
@@ -576,4 +646,77 @@ function writeJson(res: any, head: boolean, value: unknown): void {
     'content-length': Buffer.byteLength(body),
   });
   res.end(head ? undefined : body);
+}
+
+/**
+ * 设置页的一次数据响应。
+ *
+ * 三样东西一起给:字段清单(带文案与允许范围)、每一项的当前值 / 宿主值 / 是否被覆盖、
+ * 以及运行统计。前端因此不需要内置任何一份字段表 —— 字段改了这里就跟着变。
+ */
+function settingsPayload(o: SettingsWebOptions): Record<string, unknown> {
+  const cfg = o.config();
+  const base = o.baseConfig ? o.baseConfig() : cfg;
+  const override = readOverride(o.dir);
+  const fields = SETTING_FIELDS.map((f) => ({
+    key: f.key,
+    kind: f.kind,
+    label: f.label,
+    hint: f.hint,
+    min: f.min ?? null,
+    max: f.max ?? null,
+    step: f.step ?? null,
+    unit: f.unit ?? null,
+    choices: f.choices ?? null,
+    /** 当前生效值(已含覆盖层)。 */
+    value: getByPath(cfg, f.key) ?? null,
+    /** 宿主配置里的值(不含覆盖层),用来显示「默认」。 */
+    base: getByPath(base, f.key) ?? null,
+    /** 是否被设置页覆盖过。 */
+    overridden: Object.prototype.hasOwnProperty.call(override, f.key),
+  }));
+  let stats: object = {};
+  try {
+    stats = o.stats ? o.stats() : {};
+  } catch {
+    stats = {};
+  }
+  return {
+    schemaVersion: 1,
+    fields,
+    overrideKeys: Object.keys(override),
+    stats,
+    /** 设置页的改动要重启 DSH 才生效,前端必须如实标注。 */
+    restartRequired: Object.keys(override).length > 0,
+  };
+}
+
+/** 读请求体(带体积上限);非法 JSON 或超限返回 undefined。 */
+async function readJsonBody(req: any, limit: number): Promise<unknown | undefined> {
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+      total += buf.length;
+      if (total > limit) return undefined;
+      chunks.push(buf);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    if (!text) return undefined;
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeError(res: any, status: number, message: string): void {
+  const body = JSON.stringify({ ok: false, error: message });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'content-length': Buffer.byteLength(body),
+  });
+  res.end(body);
 }

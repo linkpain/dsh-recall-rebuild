@@ -32,6 +32,8 @@ export interface ConsolidationResult {
     pending: number;
     /** 本轮因超出 maxEntries 被容量淘汰的条目数(连同其联想边)。 */
     evicted: number;
+    /** 本轮收敛掉的存量近义重复数(标记 superseded,可 edit 翻案)。 */
+    deduped: number;
 }
 /**
  * 执行一次巩固。返回执行结果;任何失败都不抛错:

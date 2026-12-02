@@ -290,4 +290,4 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         fissure: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
     }>>, "defined">;
 }>>, "defined">;
-export declare function apply(ctx: Context, config: RecallRebuildConfig): Promise<void>;
+export declare function apply(ctx: Context, rawConfig: RecallRebuildConfig): Promise<void>;

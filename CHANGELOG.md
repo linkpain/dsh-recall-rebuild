@@ -8,6 +8,38 @@
 
 暂无。
 
+## [0.1.29] - 2026-12-01
+
+这一版来自对生产库 352 条巩固条目的逐条翻查:同一件事被存了四五份,而系统里没有任何机制会去收敛它们。附带把「改开关要翻配置文件」和「二次开发没地方反馈」两件事一起解决。
+
+### Fixed
+
+- **同一件事的四种说法长期并存**。全库 2-gram Jaccard ≥ 0.55 的近重复有 **27 对 / 17 组 / 38 条**,其中 13 组仍有 ≥2 条 active。四句并存的原样:
+
+  > 走两条独立链路:…两者互不影响。 / 分为两条链路:… / 分两条链路:… / 有两条链路:…
+
+  根因是两道判定闸**互补留洞**:`findTwin` 要求「同一件事且不是等长槽位替换」,`findSupersedePairs` 要求「等长槽位替换且不是同一件事」。当两句既不互为子串(差得超过 10 字),又不构成单槽等长替换(差异段 ≥2 段、每段长度不一)时,两道闸都不认 —— 于是每轮巩固都再造一条近义条目。
+  现在 `judgeSupersede` 补一条「同一件事的措辞漂移」通道,三道保险:①两侧都动的那一段只能是 ≤2 字虚词互换(白名单 `FUNC_CHARS`,「杭州→成都」「iPhone 13→15」这类实词/数值替换一律出局);②单侧差异 ≤8 字、整体 ≤24 字;③差异里出现数字串(含中文数字、版本号、日期),或补上的以「的」开头(那是限定语),一律出局。
+  **关键细节**:让 relaxed 与 sameTemplate 互斥 —— `sameFact = contained || (relaxed && !sameTemplate)`。只差一个虚词的两句会同时满足「换了个说法」与「换了个值」的形状,若让 sameFact 也认,`findTwin` 与 `findSupersedePairs` 会双双跳过它,那正是这类条目永远不收敛的直接原因。
+- **存量近重复没有任何机制会收敛**。`findTwin` / `findSupersedePairs` 都只在**新产出**时比对,已经并存的近义条目不会再被碰。新增 `findDuplicatePairs(memories, now, minContainment = 0.85)`:按 `keepScore` 降序排,同 `type` 同 `userKey`、containment ≥ 0.85 且 `judgeSupersede` 认定 sameFact 的收进「保留/被合并」对;`consolidate.ts` 在 `findSupersedePairs` **之前**调用(存量去重只凭文本,改口检测有本轮新产出作依据,后者排在其后才不会把刚改口的两条当存量重复)。阈值刻意高于 `supersedeThreshold`(0.6):这里没有新证据可依,只凭文本就近合并,误合并会让两条真事实永久丢一条。本机实测收敛 2 组,active 339 → 337。只标 `superseded`(可 `edit` 翻案),不物理删除。
+
+### Added
+
+- **设置页:在 DSH 里直接改开关**(设置 → 回忆重建)。13 个白名单开关分三组(重建 / 巩固 / 识海),开关可点、数字可拖、每行显示当前值与宿主配置值,被覆盖的显示「已覆盖」徽章,可一键还原。顶部是运行统计(8 个字段 + 注入率 / 命中率)。
+  实现上的取舍必须说清:**配置是宿主在启动时传进来的,插件没有写回宿主的通道**。所以设置页不直接改 `cordis.yml`,而是写插件自己的覆盖层 `~/.dsh/recall-rebuild/override.json`,`apply` 开头合并。三条边界:保存即落盘但**必须重启 DSH 才生效**;只覆盖白名单 13 个字段,白名单外的键静默丢弃;覆盖文件坏了一律当没覆盖,绝不因为一个坏文件让插件起不来。
+- **README 新增「二次开发与反馈」**:三条扩展点(加记忆源 = `src/sources/kit.ts` 适配器 + `src/sources/registry.ts` 注册一行;改重建 = `src/rebuild.ts` 的 `buildRebuildSystem()` 与 `src/recall.ts` 的 `mergeConsolidated()`;改面板 = `ui/` 下的零依赖 ES 模块),并给出日志路径与 Issues 入口。
+
+### Changed
+
+- README 删掉「痛点:回忆不应该是念档案」与「适合谁」两节 —— 前者是叙事,后者是猜测读者,都不如直接给行为与边界。
+- README 局限新增第 15 条:**置信度的粒度由来源碎片数决定**(`calcConfidence(n) = min(0.9, 0.25 + 0.1n)`),多数簇只有 1–2 条碎片,于是大量条目并列在 0.35(352 条里 300 条),彼此没有分辨力。本轮**没有**改这个公式:改变分辨力要靠碎片数以外的信号(一致性、情绪强度),而本插件拿不到这些 —— 硬凑一个综合分等于把「猜」写成「知道」。真实区分「常被提起」与「只提过一次」的是 `touchCount` 与 `reinforceMany`,已在文档里写明。
+
+### Tests
+
+- `verify.mjs` 406 → **441** 条断言,新增 section [8]「设置页覆盖层」41 条:合法值收下 / 三种类型 / 类型拒 / 越界拒 / 非法枚举拒 / 白名单外静默丢弃 / 非对象不抛 / NaN 拒 / 合并生效 / 同段未覆盖字段保持 / 不改入参 / 空覆盖返回原对象 / 写入键数 / 回读一致 / 回读可直接合并 / 坏文件不抛 / 坏文件告警 / 混非法值只丢那一条 / 目录不存在为空 / 每字段都在默认配置 / 默认值过校验 / key 不重复 / `settings.html` 与 `settings.js` 可解析 / 两文件真实存在 / 越界路径拒 / 空路径回落 `sea.html` / 顶部 star 诉求 / issues 入口 / 相对路径脚本 / 不引外部资源 / 同源取数 / 保存失败有提示 / `beforeunload`。
+- `verify-sea.mjs` 119 → **128** 条断言(客户端槽位注册从 2 个变 4 个:识海面板 + 图标 + 设置页 + 设置页图标)。
+- `node scripts/eval-consolidate.mjs` 17 项全过(改口 F1 96.0% / 强化 F1 100.0%)。
+
 ## [0.1.28] - 2026-12-01
 
 ### Fixed
@@ -227,7 +259,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.25...v0.1.26

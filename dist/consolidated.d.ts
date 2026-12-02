@@ -146,6 +146,23 @@ export declare function findSupersedePairs(fresh: {
  */
 export declare function findTwin(content: string, type: ConsolidatedType, userKey: string | null, existing: ConsolidatedMemory[], threshold: number): ConsolidatedMemory | undefined;
 /**
+ * 找出「同一件事存了好几份」的存量重复组(用于一次性收敛,而不是等下一轮产出撞上)。
+ *
+ * 为什么需要它:findTwin / findSupersedePairs 都只在**新产出**时比对,
+ * 存量里已经并存的近义条目没有任何机制会再碰它们 —— 实测 352 条里有 17 个
+ * 重复组、涉及 38 条,其中 13 个组仍有 ≥2 条 active。这些变体会同时挤进
+ * mergeConsolidated 的配额(maxResults × 2),一条事实的四个说法就能占掉
+ * 五个槽位里的四个,把话题多样性挤没。
+ *
+ * 判定比新产出时更严:包含度 ≥ 0.85 且 judgeSupersede 认定 sameFact。
+ * 阈值必须高于 supersedeThreshold(0.6),因为这里没有「新证据」可依,
+ * 只凭文本就近合并 —— 误合并会让两条真事实永久丢掉一条,代价远高于漏判。
+ *
+ * 返回 [保留, 被合并] 对:每个组保留 keepScore 最高的一条(同分取更新的),
+ * 其余指向它。调用方负责把「被合并」标成 superseded(可翻案,不物理删除)。
+ */
+export declare function findDuplicatePairs(memories: ConsolidatedMemory[], now: number, minContainment?: number): [string, string][];
+/**
  * 贪心聚类:按相似度阈值把碎片分组。
  * 返回下标分组数组,每个碎片最多进入一个簇。
  */

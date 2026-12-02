@@ -1864,5 +1864,105 @@ console.log('[7] 阻塞预算与容量淘汰');
   fs.rmSync(evDir, { recursive: true, force: true });
 }
 
+// ── 8. 设置页:覆盖层校验 / 合并 / 页面路由 ────────────────────
+console.log('[8] 设置页覆盖层');
+{
+  const so = await import(`${distUrl}settings-override.js`);
+  const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+  // 8.1 校验:只收白名单字段,类型/区间不对就整条丢弃并报错
+  const v1 = so.validateOverride({
+    'rebuild.enabled': false,
+    'rebuild.prefetchFallbackTimeoutMs': 1200,
+    'inject.strategy': 'append',
+    'consolidate.activeMinSimilarity': 0.35,
+  });
+  check('设置:合法值原样收下', Object.keys(v1.patch).length === 4 && v1.errors.length === 0, JSON.stringify(v1));
+  check('设置:布尔/数字/枚举三种类型都对',
+    v1.patch['rebuild.enabled'] === false &&
+    v1.patch['rebuild.prefetchFallbackTimeoutMs'] === 1200 &&
+    v1.patch['inject.strategy'] === 'append',
+    JSON.stringify(v1.patch));
+
+  const v2 = so.validateOverride({
+    'rebuild.enabled': 'yes',
+    'rebuild.prefetchFallbackTimeoutMs': 999999,
+    'inject.strategy': 'drop-table',
+    'unknown.field': 1,
+  });
+  check('设置:类型不对的字段被拒', !('rebuild.enabled' in v2.patch) && v2.errors.length === 3, JSON.stringify(v2));
+  check('设置:越界数值被拒', !('rebuild.prefetchFallbackTimeoutMs' in v2.patch));
+  check('设置:非法枚举被拒', !('inject.strategy' in v2.patch));
+  check('设置:白名单外的字段静默丢弃(不报错)', !('unknown.field' in v2.patch) && !v2.errors.some((e) => e.includes('unknown')));
+  check('设置:非对象输入不抛错', so.validateOverride(null).errors.length === 0);
+  check('设置:NaN 被拒', Object.keys(so.validateOverride({ 'inject.maxChars': NaN }).patch).length === 0);
+
+  // 8.2 合并:只动被覆盖的那一项,同段其它字段与入参对象都不许被改
+  const baseCfg = plugin.Config({ inject: { strategy: 'replace', maxChars: 900 } });
+  const merged = so.applyOverride(baseCfg, { 'inject.strategy': 'append' });
+  check('设置:合并后覆盖项生效', merged.inject.strategy === 'append');
+  check('设置:同段未覆盖字段保持宿主值', merged.inject.maxChars === 900, String(merged.inject.maxChars));
+  check('设置:不改动入参对象', baseCfg.inject.strategy === 'replace');
+  const noop = so.applyOverride(baseCfg, {});
+  check('设置:空覆盖返回原对象(不做无谓拷贝)', noop === baseCfg);
+
+  // 8.3 落盘与回读:原子写、坏文件当没覆盖
+  const sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-set-'));
+  const wrote = so.writeOverride(sdir, { 'rebuild.enabled': false, 'inject.maxChars': 700 });
+  check('设置:写入返回键数', wrote === 2, String(wrote));
+  const back = so.readOverride(sdir);
+  check('设置:回读与写入一致', back['rebuild.enabled'] === false && back['inject.maxChars'] === 700, JSON.stringify(back));
+  check('设置:回读得到的是可直接合并的补丁', so.applyOverride(baseCfg, back).inject.maxChars === 700);
+  fs.writeFileSync(path.join(sdir, so.OVERRIDE_FILE), '{ 这不是 JSON');
+  let badRead;
+  const badLogs = [];
+  try {
+    badRead = so.readOverride(sdir, { ...quiet, warn: (m) => badLogs.push(m) });
+  } catch (err) {
+    badRead = 'THREW:' + err.message;
+  }
+  check('设置:坏文件不抛错,按未覆盖运行', typeof badRead === 'object' && Object.keys(badRead).length === 0, JSON.stringify(badRead));
+  check('设置:坏文件给出告警', badLogs.length === 1 && badLogs[0].includes('无法解析'), JSON.stringify(badLogs));
+  fs.writeFileSync(path.join(sdir, so.OVERRIDE_FILE), JSON.stringify({ values: { 'inject.strategy': 'nope' } }));
+  const partial = so.readOverride(sdir);
+  check('设置:文件里混进非法值只丢那一条', Object.keys(partial).length === 0, JSON.stringify(partial));
+  fs.rmSync(sdir, { recursive: true, force: true });
+  check('设置:目录不存在时回读为空且不抛', Object.keys(so.readOverride(path.join(os.tmpdir(), 'no-such-dir-' + Date.now()))).length === 0);
+
+  // 8.4 字段清单自洽:key 必须能在默认配置里读到,且每个都能通过自己的校验
+  const defaults = plugin.Config({});
+  const missing = so.SETTING_FIELDS.filter((f) => so.getByPath(defaults, f.key) === undefined).map((f) => f.key);
+  check('设置:每个字段都在默认配置里存在', missing.length === 0, JSON.stringify(missing));
+  const badSelf = so.SETTING_FIELDS.filter((f) => {
+    const cur = so.getByPath(defaults, f.key);
+    const probe = f.kind === 'boolean' ? true : f.kind === 'number' ? (cur ?? (f.min ?? 0)) : (f.choices?.[0]?.value ?? cur);
+    const res = so.validateOverride({ [f.key]: probe });
+    return res.errors.length > 0;
+  }).map((f) => f.key);
+  check('设置:默认值本身能过校验', badSelf.length === 0, JSON.stringify(badSelf));
+  check('设置:字段 key 不重复', new Set(so.SETTING_FIELDS.map((f) => f.key)).size === so.SETTING_FIELDS.length);
+
+  // 8.5 页面路由:设置页与识海页各自解析到不同文件,越界仍被拒
+  const { resolveUiFile } = await import(`${distUrl}web.js`);
+  const page = resolveUiFile('settings.html');
+  check('设置:settings.html 可解析', page.ok && page.path.endsWith('settings.html'), JSON.stringify(page));
+  const script = resolveUiFile('settings.js');
+  check('设置:settings.js 可解析', script.ok && script.path.endsWith('settings.js'));
+  check('设置:页面文件真实存在', page.ok && fs.existsSync(page.path));
+  check('设置:脚本文件真实存在', script.ok && fs.existsSync(script.path));
+  check('设置:越界路径仍被拒', resolveUiFile('../package.json').ok === false);
+  // 设置页不能靠空路径回落:resolveUiFile('') 落到 sea.html,所以路由层自己补默认页名
+  check('设置:空路径会回落到 sea.html(路由层必须自己补页名)', resolveUiFile('').path.endsWith('sea.html'));
+  const html = fs.readFileSync(page.path, 'utf8');
+  check('设置页:顶部有 star 诉求', html.includes('star') && html.includes('留个话'));
+  check('设置页:有留言/issue 入口', html.includes('/issues'));
+  check('设置页:脚本走同源相对路径(受 CSP 约束)', html.includes('src="./settings.js"'));
+  check('设置页:不引外部资源', !/<script[^>]+src="https?:/.test(html) && !/<link[^>]+href="https?:/.test(html));
+  const js = fs.readFileSync(script.path, 'utf8');
+  check('设置脚本:同源相对取数', js.includes("fetch('./data'") && js.includes("fetch('./save'"));
+  check('设置脚本:保存失败有提示而不是静默', js.includes('保存失败'));
+  check('设置脚本:未保存拦截关闭页面', js.includes('beforeunload'));
+}
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

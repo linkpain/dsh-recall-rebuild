@@ -20,6 +20,7 @@ import { ConsolidatedStore } from './consolidated.js';
 import { runConsolidation } from './consolidate.js';
 import { registerRecallRebuildCommands } from './commands.js';
 import { mountSeaWeb } from './web.js';
+import { applyOverride, readOverride } from './settings-override.js';
 
 export { DIFFUSE_OPTS } from './recall.js';
 
@@ -58,8 +59,23 @@ function resolveDir(
   return fallback;
 }
 
-export async function apply(ctx: Context, config: RecallRebuildConfig): Promise<void> {
+export async function apply(ctx: Context, rawConfig: RecallRebuildConfig): Promise<void> {
   const logger: LoggerLike = ctx.logger;
+  // 设置页写的覆盖层:宿主配置仍然是 cordis.patch.yml 那一份,用户界面上的改动
+  // 存在插件自己的目录里,在这里合并进来。只覆盖白名单字段,坏文件当作没覆盖。
+  const settingsDir = resolveDir(
+    '',
+    ['recall-rebuild'],
+    '请在 config.dataDir 显式指定数据目录',
+    logger,
+  );
+  const override = settingsDir ? readOverride(settingsDir, logger) : {};
+  const config: RecallRebuildConfig = applyOverride(rawConfig, override);
+  if (Object.keys(override).length > 0) {
+    logger.info(
+      `[recall-rebuild] 已应用设置页覆盖 ${Object.keys(override).length} 项: ${Object.keys(override).join(', ')}`,
+    );
+  }
   const dataDir = resolveDir(
     config.dataDir,
     ['memory'],
@@ -160,6 +176,12 @@ export async function apply(ctx: Context, config: RecallRebuildConfig): Promise<
     autoRotate: config.sea.autoRotate,
     perspective: config.sea.perspective,
     fissure: config.sea.fissure,
+    settings: {
+      dir: settingsDir,
+      config: () => config,
+      baseConfig: () => rawConfig,
+      stats: () => obsLog.snapshot(),
+    },
     logger,
   });
 

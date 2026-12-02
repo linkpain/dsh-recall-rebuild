@@ -185,11 +185,58 @@ export function judgeSupersede(oldText, freshText, threshold) {
     // 用「的」开头意味着补上的是一个限定语(我的妈妈 / 我的女朋友),换了主语;
     // 出现在句子中间的「的」只是修饰,不影响主语(「…,练的是指弹曲目」)。
     const extra = x === y ? '' : x.includes(y) ? x.replace(y, '') : y.includes(x) ? y.replace(x, '') : null;
-    const sameFact = extra !== null && extra.length <= 10 && !extra.trimStart().startsWith('的');
+    const contained = extra !== null && extra.length <= 10 && !extra.trimStart().startsWith('的');
+    // 第二种「同一件事」:两句互不包含(谁也当不了谁的子串),但按子序列对齐后
+    // 差异**全部落在同一侧**(纯补或纯省),或者两侧只有近义虚词互换。这是生产
+    // 库里近重复条目的主要形状:
+    //
+    //   走两条独立链路 …两者互不影响。  →  分两条链路 …
+    //   只查看插件内的更新时间和规则    →  只查看更新时间和规则
+    //
+    // 前者是「换一个虚词 + 删一个形容词 + 删句尾一句解释」,后者是「省掉一个修饰词」。
+    // 它们字面既不互为子串(contained 拿不到 extra),差异段数又 ≥2 且每段长度不一
+    // (sameTemplate 只认单槽等长替换),于是永远既不强化也不取代 —— 每轮巩固都
+    // 再造一条近义条目,几轮之后同一件事就有四五个说法并存。
+    //
+    // 三道保险,防止把「换了值」当成「换了说法」:
+    // 1. 两侧都动的那一段,只能是 ≤2 字的虚词互换(走→分、是→为);「杭州→成都」
+    //    「iPhone 13→15」这类实词/数值替换一律出局。
+    // 2. 单侧差异 ≤8 字,且整体 ≤24 字:超出的多半是新信息,不该合并。
+    // 3. 差异里只要出现数字串(含中文数字、版本号、日期),或补上的以「的」开头
+    //    (那是限定语,换了主语),一律出局。
+    const NUMERAL_SEQ = /^[0-9零一二三四五六七八九十百千万两半.:\-\/]+$/;
+    // 近义虚词白名单:判断「换了个说法」时只认这些字,实词一个都不放行。
+    const FUNC_CHARS = new Set('走分有是为由把与和及即则就也都还会能要被给对向从到同叫用做说讲看法'.split(''));
+    const moved = gaps.filter((g) => g.removed.length + g.added.length > 0);
+    let movedChars = 0;
+    let movedText = '';
+    let formOnly = moved.length > 0;
+    for (const g of moved) {
+        movedChars += g.removed.length + g.added.length;
+        movedText += g.removed || g.added;
+        if (g.removed && g.added) {
+            const swap = g.removed.length <= 2 &&
+                g.added.length <= 2 &&
+                [...g.removed].every((c) => FUNC_CHARS.has(c)) &&
+                [...g.added].every((c) => FUNC_CHARS.has(c));
+            if (!swap)
+                formOnly = false;
+        }
+        else {
+            const side = g.removed || g.added;
+            if (side.length > 8 || NUMERAL_SEQ.test(side.trim()))
+                formOnly = false;
+        }
+    }
     // 改口:至少有一处「槽位被换掉」(删一段又补一段),其余差异只能是补/省两个字。
     // 只删不补是省略(同一件事说得更短),不该把长的那条藏起来。
     // 「十月二十三号」→「十一月二十三号」在子序列对齐里只是插入了一个「一」,
     // 但那是把日期换了个值:纯插入的数字字符算换槽,不算补字。
+    //
+    // 这段必须排在 sameFact 之前:两个判定是互斥的,谁先成立谁说话。
+    // 只差一个虚词(「分两条链路」→「有两条链路」)两句同时满足「换了个说法」与
+    // 「换了个值」的形状,若让 sameFact 也认,findTwin 与 findSupersedePairs 会同时
+    // 跳过它 —— 那正是这类条目永远不收敛的直接原因。
     const NUMERAL = /^[零一二三四五六七八九十百千万两半]+$/;
     const swapped = gaps.some((g) => (g.removed && g.added) || (g.added && NUMERAL.test(g.added)));
     const sameTemplate = swapped &&
@@ -198,6 +245,11 @@ export function judgeSupersede(oldText, freshText, threshold) {
                 return Math.max(g.removed.length, g.added.length) <= 6;
             return Math.max(g.removed.length, g.added.length) <= 2;
         });
+    const relaxed = formOnly &&
+        score >= Math.max(threshold, 0.9) &&
+        movedChars <= 24 &&
+        !movedText.trimStart().startsWith('的');
+    const sameFact = contained || (relaxed && !sameTemplate);
     return { score, sameTemplate, sameFact };
 }
 /**
@@ -283,6 +335,50 @@ export function findTwin(content, type, userKey, existing, threshold) {
         }
     }
     return best;
+}
+/**
+ * 找出「同一件事存了好几份」的存量重复组(用于一次性收敛,而不是等下一轮产出撞上)。
+ *
+ * 为什么需要它:findTwin / findSupersedePairs 都只在**新产出**时比对,
+ * 存量里已经并存的近义条目没有任何机制会再碰它们 —— 实测 352 条里有 17 个
+ * 重复组、涉及 38 条,其中 13 个组仍有 ≥2 条 active。这些变体会同时挤进
+ * mergeConsolidated 的配额(maxResults × 2),一条事实的四个说法就能占掉
+ * 五个槽位里的四个,把话题多样性挤没。
+ *
+ * 判定比新产出时更严:包含度 ≥ 0.85 且 judgeSupersede 认定 sameFact。
+ * 阈值必须高于 supersedeThreshold(0.6),因为这里没有「新证据」可依,
+ * 只凭文本就近合并 —— 误合并会让两条真事实永久丢掉一条,代价远高于漏判。
+ *
+ * 返回 [保留, 被合并] 对:每个组保留 keepScore 最高的一条(同分取更新的),
+ * 其余指向它。调用方负责把「被合并」标成 superseded(可翻案,不物理删除)。
+ */
+export function findDuplicatePairs(memories, now, minContainment = 0.85) {
+    const pool = memories.filter((m) => m.status !== 'superseded');
+    // 先按「该留谁」排序,保证每个组里先被访问到的是更该保留的那条
+    const order = pool
+        .slice()
+        .sort((a, b) => keepScore(b, now) - keepScore(a, now) || b.createdAt - a.createdAt);
+    const claimed = new Set();
+    const pairs = [];
+    for (const keep of order) {
+        if (claimed.has(keep.id))
+            continue;
+        for (const other of order) {
+            if (other.id === keep.id || claimed.has(other.id))
+                continue;
+            if (other.type !== keep.type || (other.userKey ?? null) !== (keep.userKey ?? null))
+                continue;
+            if (containment(keep.content, other.content) < minContainment)
+                continue;
+            const j = judgeSupersede(keep.content, other.content, 0.6);
+            if (!j.sameFact)
+                continue;
+            claimed.add(other.id);
+            pairs.push([keep.id, other.id]);
+        }
+        claimed.add(keep.id);
+    }
+    return pairs;
 }
 /**
  * 贪心聚类:按相似度阈值把碎片分组。

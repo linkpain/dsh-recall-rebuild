@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ConsolidatedMemory, ConsolidatedStore, LinkGraph } from './consolidated.js';
 import { evictByScore, keepScore } from './consolidated.js';
 import type { LoggerLike, MemoryRecord, MemoryStore } from './store.js';
+import type { RecallRebuildConfig } from './config.js';
 /** 路由前缀:页面 /recall-rebuild/sea/,数据 /recall-rebuild/sea/data。 */
 export declare const SEA_ROUTE_PREFIX = "/recall-rebuild";
 /** 识海节点(渲染器契约,与 ui/sea-app.js 的字段一一对应)。 */
@@ -91,7 +92,25 @@ export interface SeaWebOptions {
     perspective?: 'soft' | 'strong';
     /** 3D 纵向裂。 */
     fissure?: boolean;
+    /** 设置页:没配就不挂 /settings/ 路由(设置页会 404)。 */
+    settings?: SettingsWebOptions;
     logger: LoggerLike;
+}
+/**
+ * 设置页的服务端参数。
+ *
+ * 只给「读当前值」和「写覆盖文件」两件事:插件本身没有写回宿主 cordis 配置的通道,
+ * 所以设置页保存的是插件自己目录下的一份覆盖层,重启后由 apply 合并生效。
+ */
+export interface SettingsWebOptions {
+    /** 覆盖文件所在目录(<DSH_HOME>/recall-rebuild)。 */
+    dir: string;
+    /** 当前生效的配置(已合并覆盖层),用于回显。 */
+    config: () => RecallRebuildConfig;
+    /** 宿主原始配置(未合并覆盖层),用于显示「改前是什么」。 */
+    baseConfig?: () => RecallRebuildConfig;
+    /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
+    stats?: () => object;
 }
 /**
  * 挂载识海路由。webServer 是可选依赖:

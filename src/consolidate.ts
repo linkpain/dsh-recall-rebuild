@@ -16,6 +16,7 @@ import {
   calcConfidence,
   clusterize,
   confidenceStats,
+  findDuplicatePairs,
   findSupersedePairs,
   findTwin,
   isDormant,
@@ -102,6 +103,8 @@ export interface ConsolidationResult {
   pending: number;
   /** 本轮因超出 maxEntries 被容量淘汰的条目数(连同其联想边)。 */
   evicted: number;
+  /** 本轮收敛掉的存量近义重复数(标记 superseded,可 edit 翻案)。 */
+  deduped: number;
 }
 
 /**
@@ -124,17 +127,17 @@ export async function runConsolidation(
   nowOverride?: number,
 ): Promise<ConsolidationResult> {
   if (!opts.enabled) {
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0 };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0, deduped: 0 };
   }
   const now = nowOverride ?? Date.now();
   const pending = consolidated.pending();
   if (pending.length === 0) {
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0 };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: 0, evicted: 0, deduped: 0 };
   }
   const route = resolveModelRoute(ctx);
   if (!route) {
     logger.debug?.('[recall-rebuild] 巩固:未解析到默认模型路由,保留 pending 下次再试');
-    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length, evicted: 0 };
+    return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length, evicted: 0, deduped: 0 };
   }
   const items = pending.slice(-opts.maxFragmentsPerRun);
   const itemViews = items.map((p) => ({ id: p.id, content: p.content }));
@@ -257,6 +260,15 @@ export async function runConsolidation(
   // 改口覆盖:新条目与旧条目「几乎同一句话、只差一个值」(同一用户同一类型)时,
   // 旧条目标记为 superseded —— 只降权不删除,用户日后想翻案还有据可查。
   // 检测必须在新条目落盘之后、遗忘扫描之前:被取代的条目不该再走休眠判定。
+  // 存量去重:先把「同一件事已经存了好几份」的旧变体收敛掉,再做本轮的改口检测。
+  // 顺序有讲究 —— 存量去重只凭文本就近合并(没有新证据),改口检测则有本轮新产出
+  // 作依据;让后者跑在后者之后,才不会把「本轮刚改口的两条」当成存量重复。
+  // 只降级为 superseded(可 edit 翻案),不物理删除。
+  const duplicatePairs = findDuplicatePairs(consolidated.list(), now);
+  const deduped = consolidated.supersedeMany(duplicatePairs, now);
+  if (deduped > 0) {
+    logger.info(`[recall-rebuild] 巩固:收敛了 ${deduped} 条存量近义重复(标记 superseded)`);
+  }
   const supersedePairs = findSupersedePairs(freshEntries, consolidated.list(), opts.supersedeThreshold);
   const superseded = consolidated.supersedeMany(supersedePairs, now);
   // 重复观察强化:与「改口覆盖」互斥 —— 同一条旧记忆要么被取代,要么被强化
@@ -322,5 +334,6 @@ export async function runConsolidation(
     reinforced,
     pending: pending.length,
     evicted: evicted.length,
+    deduped,
   };
 }

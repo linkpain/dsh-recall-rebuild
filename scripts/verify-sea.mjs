@@ -266,7 +266,8 @@ const slotsCtx = { slots: {
   register: (opts, comp) => { regs.push({ slot: currentSlot, opts, comp }); return () => {}; },
 } };
 clientMod.apply(slotsCtx);
-check('注册了 2 个槽位', regs.length === 2, String(regs.length));
+// 2 个面板槽位(主区域 + 侧边栏行)+ 2 个设置槽位(页面 + 导航图标)
+check('注册了 4 个槽位', regs.length === 4, String(regs.length));
 const mainReg = regs.find((r) => r.slot === 'main');
 const listReg = regs.find((r) => r.slot === 'sidebar.panellist');
 check('main 与 panellist 都注册', Boolean(mainReg && listReg));
@@ -279,6 +280,45 @@ check('iframe 指向识海路由', Boolean(panelEl && panelEl.props.src === SEA_
 check('iframe 允许同源脚本', Boolean(panelEl && String(panelEl.props.sandbox).includes('allow-same-origin')));
 const iconEl = listReg ? listReg.comp({ size: 16 }) : null;
 check('侧边栏图标是 svg', Boolean(iconEl && iconEl.type === 'svg'));
+
+// 设置页:页面与图标是**两个独立槽**,宿主任一缺失都不能影响另一方。
+const settingsReg = regs.find((r) => r.slot === 'settings.section');
+const settingsIconReg = regs.find((r) => r.slot === 'settings.section.icon');
+check('设置页注册到 settings.section', Boolean(settingsReg));
+check('设置页导航图标注册到 settings.section.icon', Boolean(settingsIconReg));
+check('设置页与导航图标用同一个 id',
+  Boolean(settingsReg && settingsIconReg && settingsReg.opts.id === settingsIconReg.opts.id),
+  JSON.stringify([settingsReg && settingsReg.opts.id, settingsIconReg && settingsIconReg.opts.id]));
+check('设置页 id 与插件名一致(导航行可辨认)',
+  Boolean(settingsReg && settingsReg.opts.id === 'recall-rebuild'), String(settingsReg && settingsReg.opts.id));
+check('设置页有中文标签且不与其他页撞名',
+  Boolean(settingsReg && typeof settingsReg.opts.label === 'string' && settingsReg.opts.label.length > 0),
+  String(settingsReg && settingsReg.opts.label));
+const settingsEl = settingsReg ? settingsReg.comp({}) : null;
+check('设置页是 iframe', Boolean(settingsEl && settingsEl.type === 'iframe'));
+check('设置页指向 /settings/ 路由',
+  Boolean(settingsEl && settingsEl.props.src === SEA_ROUTE_PREFIX + '/settings/'),
+  String(settingsEl && settingsEl.props.src));
+check('设置页 iframe 允许同源脚本(要 fetch 同源数据)',
+  Boolean(settingsEl && String(settingsEl.props.sandbox).includes('allow-same-origin')));
+
+// 宿主可能根本没有 settings.section.icon 这个槽:图标注册失败不能拖垮页面。
+{
+  let pageRegs = 0;
+  const iconlessCtx = { slots: {
+    inject: (slot, cb) => {
+      if (slot === 'settings.section.icon') throw new Error('unknown slot');
+      return cb();
+    },
+    register: (opts) => {
+      if (opts.name === 'settings.section') pageRegs += 1;
+      return () => {};
+    },
+  } };
+  let threw = null;
+  try { clientMod.apply(iconlessCtx); } catch (err) { threw = err; }
+  check('宿主缺图标槽时设置页仍然注册', pageRegs === 1 && threw === null, String(pageRegs) + ' ' + String(threw && threw.message));
+}
 
 // 槽位就绪顺序不确定:先到 panellist、后到 main 也必须最终注册两处,
 // 且 main 必须先于 panellist 落注册(否则宿主拒绝选中「缺页面」的行)。
