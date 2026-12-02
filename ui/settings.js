@@ -142,9 +142,42 @@ function formatValue(field, value) {
 
 /* ───────────────────────── 渲染 ───────────────────────── */
 
-function renderStats(stats) {
+/**
+ * 合并「本次进程」与「落盘累计」两份统计。
+ *
+ * 为什么要合:live 是内存计数,DSH 重启即归零;persisted 是 stats.json 里的跨进程累计,
+ * 但每 30s 才写一次。单看任何一个都会骗人 —— 只看 live 会显示「从来没工作过」,
+ * 只看 persisted 会显示「这一轮没发生」。
+ *
+ * 规则:数字取两者较大值(两份都是真值,只是时间窗不同),时间戳取较新的那个。
+ * 这是下界而不是猜测:多算的部分只可能是这个进程刚跑、文件还没来得及写的那几轮。
+ */
+function mergeStats(live, persisted) {
+  if (!persisted || typeof persisted !== 'object') return { merged: live || {}, fromFile: false };
+  const merged = { ...(live || {}) };
+  for (const key of Object.keys(STAT_LABEL)) {
+    const a = Number((live || {})[key]) || 0;
+    const b = Number(persisted[key]) || 0;
+    merged[key] = Math.max(a, b);
+  }
+  const lt = [live && live.lastRoundAt, persisted.lastRoundAt]
+    .filter((s) => typeof s === 'string' && s)
+    .sort()
+    .pop();
+  merged.lastRoundAt = lt || '';
+  return { merged, fromFile: true };
+}
+
+function renderStats(live, persisted) {
   const host = $('stats');
   host.textContent = '';
+  const { merged: stats, fromFile } = mergeStats(live, persisted);
+  const src = $('statsSrc');
+  if (src) {
+    src.textContent = fromFile
+      ? '累计 · 重启不归零(落盘每 30s 一次)'
+      : '本次运行 · 读不到历史统计文件';
+  }
   const entries = Object.keys(STAT_LABEL)
     .filter((k) => typeof stats[k] === 'number' || k === 'lastRoundAt')
     .map((k) => [STAT_LABEL[k], k === 'lastRoundAt' ? (stats[k] || '—') : String(stats[k])]);
@@ -251,13 +284,48 @@ async function revert() {
 
 /* ───────────────────────── 启动 ───────────────────────── */
 
-async function load() {
+async function fetchData() {
   const res = await fetch('./data', { cache: 'no-store' });
   if (!res.ok) throw new Error('HTTP ' + res.status);
-  const data = await res.json();
-  renderStats(data.stats || {});
+  return res.json();
+}
+
+async function load() {
+  const data = await fetchData();
+  renderStats(data.stats || {}, data.persistedStats || null);
   renderFields(data.fields || []);
   if (data.restartRequired) $('restartNote').hidden = false;
+}
+
+/**
+ * 只刷新统计,不碰表单。
+ *
+ * 页面是一次性取数的:打开设置页那一刻的计数被冻住,之后哪怕又跑了十轮也还是那串数字 ——
+ * 用户看到「全是 0」有一半是这么来的。这里每 15 秒重取一次,但**只重画统计区**:
+ * 重画表单会把用户正在改的开关和输入框冲掉。
+ */
+let statsTimer = null;
+async function refreshStats() {
+  if (document.hidden) return;
+  try {
+    const data = await fetchData();
+    if (!dirty) renderStats(data.stats || {}, data.persistedStats || null);
+  } catch {
+    /* 统计刷新失败什么都不做:表单还在,不该弹错 */
+  }
+}
+function startStatsTimer() {
+  if (statsTimer !== null) return;
+  statsTimer = window.setInterval(() => void refreshStats(), 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshStats();
+  });
+  window.addEventListener('pagehide', () => {
+    if (statsTimer !== null) {
+      window.clearInterval(statsTimer);
+      statsTimer = null;
+    }
+  });
 }
 
 $('save').addEventListener('click', () => void save());
@@ -268,7 +336,7 @@ window.addEventListener('beforeunload', (e) => {
   e.returnValue = '';
 });
 
-load().catch((err) => {
+load().then(startStatsTimer).catch((err) => {
   setMsg('读取设置失败:' + err.message, 'err');
   for (const id of ['group-rebuild', 'group-consolidate', 'group-sea']) {
     const host = $(id);

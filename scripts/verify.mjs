@@ -330,6 +330,27 @@ const stats = JSON.parse(fs.readFileSync(path.join(obsDir, 'stats.json'), 'utf8'
 check('obs:统计累积正确', stats.rounds === 2 && stats.hits === 1 && stats.rebuilt === 1 && stats.injected === 1 && stats.replaced === 1);
 const noFragStats = obsNoFrag.snapshot();
 check('obs:snapshot 独立计数', noFragStats.rounds === 1);
+
+// 落盘统计读回:设置页那 8 个格子靠它跨重启保持真实值。
+// snapshot() 是内存计数,重启归零;readStatsFile 读文件,才是「一共跑了多少轮」。
+const { readStatsFile } = await import(`${distUrl}observability.js`);
+const persisted = readStatsFile(obsDir);
+check('obs:readStatsFile 读回落盘统计',
+  Boolean(persisted) && persisted.rounds === 2 && persisted.hits === 1 && persisted.rebuilt === 1,
+  JSON.stringify(persisted));
+check('obs:persistedStats 与文件一致',
+  JSON.stringify(obs.persistedStats()) === JSON.stringify(persisted));
+check('obs:readStatsFile 缺文件返回 null', readStatsFile(path.join(obsDir, 'nope')) === null);
+// 坏文件绝不能抛:设置页的可用性不能被一个坏 stats.json 拖死。
+const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-broken-'));
+fs.writeFileSync(path.join(brokenDir, 'stats.json'), '{ not json', 'utf8');
+check('obs:readStatsFile 坏 JSON 返回 null', readStatsFile(brokenDir) === null);
+fs.writeFileSync(path.join(brokenDir, 'stats.json'), JSON.stringify({ rounds: -5, hits: 'x', lastRoundAt: 7 }), 'utf8');
+const coerced = readStatsFile(brokenDir);
+check('obs:readStatsFile 非法字段归零而不是原样透传',
+  Boolean(coerced) && coerced.rounds === 0 && coerced.hits === 0 && coerced.lastRoundAt === '',
+  JSON.stringify(coerced));
+fs.rmSync(brokenDir, { recursive: true, force: true });
 fs.rmSync(obsDir, { recursive: true, force: true });
 
 // ── 2f. 睡眠巩固层 ───────────────────────────────────────────
@@ -1954,12 +1975,16 @@ console.log('[8] 设置页覆盖层');
   // 设置页不能靠空路径回落:resolveUiFile('') 落到 sea.html,所以路由层自己补默认页名
   check('设置:空路径会回落到 sea.html(路由层必须自己补页名)', resolveUiFile('').path.endsWith('sea.html'));
   const html = fs.readFileSync(page.path, 'utf8');
-  check('设置页:顶部有 star 诉求', html.includes('star') && html.includes('留个话'));
+  check('设置页:顶部有 star 诉求', html.includes('star') && html.includes('支持'));
   check('设置页:有留言/issue 入口', html.includes('/issues'));
+  // 识海入口按钮已按用户要求从 banner 移除:设置页只做设置,不兼做导航。
+  check('设置页:不再有识海跳转按钮', !html.includes('/recall-rebuild/sea/'), html.slice(0, 200));
   check('设置页:脚本走同源相对路径(受 CSP 约束)', html.includes('src="./settings.js"'));
   check('设置页:不引外部资源', !/<script[^>]+src="https?:/.test(html) && !/<link[^>]+href="https?:/.test(html));
   const js = fs.readFileSync(script.path, 'utf8');
   check('设置脚本:同源相对取数', js.includes("fetch('./data'") && js.includes("fetch('./save'"));
+  // 统计口径:页面必须同时吃「本次进程」与「落盘累计」两份,否则重启后必然显示全 0。
+  check('设置脚本:合并落盘累计统计', js.includes('persistedStats') && js.includes('mergeStats'));
   check('设置脚本:保存失败有提示而不是静默', js.includes('保存失败'));
   check('设置脚本:未保存拦截关闭页面', js.includes('beforeunload'));
 }

@@ -563,11 +563,19 @@ function settingsPayload(o) {
     catch {
         stats = {};
     }
+    let persisted = null;
+    try {
+        persisted = o.persistedStats ? o.persistedStats() : null;
+    }
+    catch {
+        persisted = null;
+    }
     return {
         schemaVersion: 1,
         fields,
         overrideKeys: Object.keys(override),
         stats,
+        persistedStats: persisted,
         /** 设置页的改动要重启 DSH 才生效,前端必须如实标注。 */
         restartRequired: Object.keys(override).length > 0,
     };

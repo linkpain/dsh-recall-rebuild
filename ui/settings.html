@@ -51,6 +51,12 @@
     font-size: 12px; font-weight: 600; letter-spacing: 1.4px; text-transform: uppercase;
     color: var(--dim); margin: 26px 0 10px;
   }
+  /* 统计口径必须写在标题旁:同一个格子可能是「累计」也可能是「本次运行」,
+     不写清楚就等于给了一个没法解读的数字。 */
+  h2.sec .src {
+    margin-left: 8px; text-transform: none; letter-spacing: 0;
+    font-size: 11.5px; font-weight: 400; color: rgba(138, 151, 173, 0.85);
+  }
 
   .card {
     border: 1px solid var(--line); border-radius: 12px;
@@ -134,16 +140,15 @@
 <div class="wrap">
 
   <div class="banner">
-    <h1>觉得好用,给个 star;遇到问题,留个话</h1>
-    <p>这个插件是纯义务维护的。一个 star 是最直接的鼓励;二次开发或使用中卡住了,欢迎到仓库留言或提 issue —— 说清楚复现步骤就行,不用客气。</p>
+    <h1>觉得好用,就点个 star 支持一下</h1>
+    <p>感谢每一位用它的朋友。使用中或者自己二次开发时遇到问题,欢迎在这里留言、到仓库提 issue —— 说清楚复现步骤就好。最后谢谢大家,祝大家越来越好。</p>
     <div class="acts">
       <a class="btn" href="https://github.com/linkpain/dsh-recall-rebuild" target="_blank" rel="noreferrer noopener">★ 去 GitHub 点 star</a>
       <a class="btn ghost" href="https://github.com/linkpain/dsh-recall-rebuild/issues" target="_blank" rel="noreferrer noopener">✎ 留言 / 提 issue</a>
-      <a class="btn ghost" id="sea" href="/recall-rebuild/sea/">记忆识海 →</a>
     </div>
   </div>
 
-  <h2 class="sec">运行统计</h2>
+  <h2 class="sec">运行统计 <span class="src" id="statsSrc"></span></h2>
   <div class="card"><div class="stats" id="stats"><div class="stat"><b>—</b><span>读取中</span></div></div></div>
 
   <h2 class="sec">回忆注入</h2>

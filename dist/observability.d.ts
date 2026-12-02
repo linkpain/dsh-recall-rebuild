@@ -26,7 +26,7 @@ export interface RebuildLogEntry {
     partial?: boolean;
     error?: string;
 }
-interface Stats {
+export interface Stats {
     rounds: number;
     hits: number;
     rebuilt: number;
@@ -37,6 +37,15 @@ interface Stats {
     errors: number;
     lastRoundAt: string;
 }
+/**
+ * 从 stats.json 读**跨进程**的累计统计。
+ *
+ * 为什么需要它:`snapshot()` 返回的是本进程内存里的计数,DSH 一重启就归零 ——
+ * 设置页那 8 个格子因此永远从 0 开始,看起来像「插件根本没在工作」。
+ * 文件里的数字才是真正的累计值。读不到(file 缺失 / JSON 坏 / 目录不存在)一律返回
+ * null,由调用方决定怎么显示:这里的失败绝不能影响设置页本身可用。
+ */
+export declare function readStatsFile(logDir: string): Stats | null;
 export declare class RebuildLogger {
     private readonly logDir;
     private readonly enabled;
@@ -87,12 +96,19 @@ export declare class RebuildLogger {
     pruneOldLogs(): void;
     /** 原子写 stats.json(节流外也可主动调用)。 */
     flushStats(): void;
-    /** 当前累计统计(读给宿主用)。 */
+    /** 当前累计统计(本进程内存,读给宿主用)。 */
     snapshot(): Stats;
+    /**
+     * 落盘后的累计统计(跨进程,即「这个插件一共跑了多少轮」)。
+     *
+     * 与 snapshot() 刻意分开:后者是本次进程的真实计数,不可能凭空造出来;
+     * 前者是历史累计,可能落后最多 30s(flushStats 是节流写)。两个数字的语义不同,
+     * 合并成一个会让「刚重启所以是 0」和「真的没跑过」分不清。
+     */
+    persistedStats(): Stats | null;
 }
 /** 给 verify 用的纯函数:从日志条目提取碎片对比段(原文 vs 重建)。 */
 export declare function fragmentSample(entry: RebuildLogEntry): {
     original: string[];
     rebuilt: string;
 };
-export {};

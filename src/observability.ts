@@ -40,7 +40,7 @@ export interface RebuildLogEntry {
   error?: string;        // 重建失败/跳过原因
 }
 
-interface Stats {
+export interface Stats {
   rounds: number;
   hits: number;
   rebuilt: number;
@@ -50,6 +50,37 @@ interface Stats {
   partial: number;
   errors: number;
   lastRoundAt: string;
+}
+
+/**
+ * 从 stats.json 读**跨进程**的累计统计。
+ *
+ * 为什么需要它:`snapshot()` 返回的是本进程内存里的计数,DSH 一重启就归零 ——
+ * 设置页那 8 个格子因此永远从 0 开始,看起来像「插件根本没在工作」。
+ * 文件里的数字才是真正的累计值。读不到(file 缺失 / JSON 坏 / 目录不存在)一律返回
+ * null,由调用方决定怎么显示:这里的失败绝不能影响设置页本身可用。
+ */
+export function readStatsFile(logDir: string): Stats | null {
+  try {
+    const raw = fs.readFileSync(path.join(logDir, 'stats.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<Stats> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const num = (v: unknown): number =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+    return {
+      rounds: num(parsed.rounds),
+      hits: num(parsed.hits),
+      rebuilt: num(parsed.rebuilt),
+      injected: num(parsed.injected),
+      replaced: num(parsed.replaced),
+      truncated: num(parsed.truncated),
+      partial: num(parsed.partial),
+      errors: num(parsed.errors),
+      lastRoundAt: typeof parsed.lastRoundAt === 'string' ? parsed.lastRoundAt : '',
+    };
+  } catch {
+    return null;
+  }
 }
 
 function truncate(s: string, max: number): string {
@@ -216,9 +247,20 @@ export class RebuildLogger {
     }
   }
 
-  /** 当前累计统计(读给宿主用)。 */
+  /** 当前累计统计(本进程内存,读给宿主用)。 */
   snapshot(): Stats {
     return { ...this.stats };
+  }
+
+  /**
+   * 落盘后的累计统计(跨进程,即「这个插件一共跑了多少轮」)。
+   *
+   * 与 snapshot() 刻意分开:后者是本次进程的真实计数,不可能凭空造出来;
+   * 前者是历史累计,可能落后最多 30s(flushStats 是节流写)。两个数字的语义不同,
+   * 合并成一个会让「刚重启所以是 0」和「真的没跑过」分不清。
+   */
+  persistedStats(): Stats | null {
+    return readStatsFile(this.logDir);
   }
 }
 

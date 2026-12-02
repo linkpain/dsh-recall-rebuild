@@ -8,6 +8,26 @@
 
 暂无。
 
+## [0.1.31] - 2026-12-02
+
+设置页能用之后暴露了三个问题:统计永远是 0、识海入口是个难看的跳板、顶部那句话读着别扭。这一版把它们一起收掉。
+
+### Fixed
+
+- **设置页统计重启后一律归零**。页面读的是 `obsLog.snapshot()`,那是**本进程内存计数**,DSH 一重启就从 0 开始。而 `~/.dsh/recall-rebuild/logs/stats.json` 里一直有真实数据(实测 `{"rounds":1,"hits":1,"rebuilt":1,"injected":1,...}`),只是没人读它。
+  新增 `readStatsFile(logDir)`(导出的纯函数,便于断言):文件缺失、JSON 坏、不是对象一律返回 `null`;每个计数字段用 `typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0` 归一,`lastRoundAt` 只认字符串 —— 坏数据只会变成 0,不会原样透到界面上。`RebuildLogger` 加 `persistedStats()` 暴露它,经由 `SettingsWebOptions.persistedStats` 进 `settingsPayload` 的 `persistedStats` 字段。
+  界面侧用 `mergeStats(live, persisted)` 合并:逐字段取两者较大值,`lastRoundAt` 取较新者。取 max 而不是直接用文件:内存值是本进程真实发生的,文件最多落后 30 秒(落盘周期)。
+- **统计只在打开设置页那一刻取一次**,之后无论跑多少轮都不动。拆出 `fetchData()`,新增 `refreshStats()` 每 15 秒重取一次(`document.hidden` 时跳过,`dirty` 有未保存改动时不动,免得把用户正在编辑的表单冲掉),用 `visibilitychange` / `pagehide` 清理定时器。
+
+### Changed
+
+- **设置页去掉「记忆识海 →」入口**。识海页本身的展示没改好,当入口推出去只是把难看的东西往前递。页面路径仍在,需要时直接访问 `/recall-rebuild/sea/`。
+- **顶部文案改写**。原来的「觉得好用,给个 star;遇到问题,留个话」太像招牌,改成一句口语化的请求 + 一段说清反馈该带什么(复现步骤)的话。
+
+### Tests
+
+- `verify.mjs` 441 → **448** 条:新增 `readStatsFile` 读回落盘统计 / 与 `persistedStats()` 一致 / 缺文件返回 `null` / 坏 JSON 返回 `null` / 非法字段归零不透传,以及界面侧「合并落盘累计统计」「不再有识海跳转按钮」。
+
 ## [0.1.30] - 2026-12-02
 
 0.1.29 装上去之后设置页「回忆重建」没出现。这一版修的是它为什么没出现 —— 两个独立的原因,任何一个都足以让它彻底消失,而且都不报错。
@@ -272,7 +292,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...v0.1.28

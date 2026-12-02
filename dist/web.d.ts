@@ -111,6 +111,14 @@ export interface SettingsWebOptions {
     baseConfig?: () => RecallRebuildConfig;
     /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
     stats?: () => object;
+    /**
+     * 落盘的跨进程累计统计(读 stats.json)。
+     *
+     * 与 stats 分开传是必须的:stats 是「本次进程跑了多少轮」,DSH 一重启就归零;
+     * 而设置页那 8 个格子问的是「这个插件一共跑了多少轮」。只给前者,用户每次重启后
+     * 看到的都是全 0 —— 那不是诚实,那是把「刚重启」显示成「从来没工作过」。
+     */
+    persistedStats?: () => object | null;
 }
 /**
  * 挂载识海路由。webServer 是可选依赖:

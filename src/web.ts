@@ -385,6 +385,14 @@ export interface SettingsWebOptions {
   baseConfig?: () => RecallRebuildConfig;
   /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
   stats?: () => object;
+  /**
+   * 落盘的跨进程累计统计(读 stats.json)。
+   *
+   * 与 stats 分开传是必须的:stats 是「本次进程跑了多少轮」,DSH 一重启就归零;
+   * 而设置页那 8 个格子问的是「这个插件一共跑了多少轮」。只给前者,用户每次重启后
+   * 看到的都是全 0 —— 那不是诚实,那是把「刚重启」显示成「从来没工作过」。
+   */
+  persistedStats?: () => object | null;
 }
 
 interface WebServerLike {
@@ -681,11 +689,18 @@ function settingsPayload(o: SettingsWebOptions): Record<string, unknown> {
   } catch {
     stats = {};
   }
+  let persisted: object | null = null;
+  try {
+    persisted = o.persistedStats ? o.persistedStats() : null;
+  } catch {
+    persisted = null;
+  }
   return {
     schemaVersion: 1,
     fields,
     overrideKeys: Object.keys(override),
     stats,
+    persistedStats: persisted,
     /** 设置页的改动要重启 DSH 才生效,前端必须如实标注。 */
     restartRequired: Object.keys(override).length > 0,
   };
