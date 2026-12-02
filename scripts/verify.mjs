@@ -1490,6 +1490,43 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
   check('rebuild:太短(不足 60 字)不抢救,仍返回 undefined', tooShort === undefined);
   check('rebuild:太短时 diag 记为 timeout', diagShort.reason === 'timeout', String(diagShort.reason));
 
+  // 被掐断不一定会抛异常:实测宿主在 abort 后可能把流「正常结束」。
+  // 2026-12-01 首轮就撞上:注入正文 44 字断在「我提了两个新」,日志里
+  // truncated / partial 全空 —— 半句话冒充完整回忆,比空一轮更糟。
+  const mkCtxQuiet = (chunks, delayMs) => ({
+    get: (k) => (k === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    llm: {
+      stream: (o) => (async function* () {
+        for (const c of chunks) {
+          await new Promise((r) => setTimeout(r, delayMs));
+          if (o.signal?.aborted) return; // 关键:正常 return,不抛
+          yield { type: 'text-delta', text: c };
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        if (o.signal?.aborted) return;
+        yield { type: 'text-delta', text: '' };
+      })(),
+    },
+  });
+  const diagQuiet = {};
+  const cutOff = await rebuildMemory(mkCtxQuiet([longChunk, longChunk], 80), mems, '咖啡', opts, undefined, quiet, diagQuiet);
+  check('rebuild:流被掐断但没抛错时,仍标记 partial', cutOff?.partial === true,
+    JSON.stringify({ chars: cutOff?.text?.length ?? null, partial: cutOff?.partial ?? null }));
+  check('rebuild:流被掐断但没抛错时,正文被保留', Boolean(cutOff && cutOff.text.length > 60),
+    String(cutOff?.text?.length ?? null));
+  check('rebuild:流被掐断但没抛错时,diag 不记失败', diagQuiet.reason === undefined, String(diagQuiet.reason));
+
+  const diagQuietShort = {};
+  const cutOffShort = await rebuildMemory(mkCtxQuiet(['嗯'], 80), mems, '咖啡', opts, undefined, quiet, diagQuietShort);
+  check('rebuild:被掐断且太短时不冒充完整回忆', cutOffShort === undefined);
+  check('rebuild:被掐断且太短时 diag 记为 timeout', diagQuietShort.reason === 'timeout', String(diagQuietShort.reason));
+
+  const diagNormal = {};
+  const normalDone = await rebuildMemory(mkCtxQuiet([longChunk], 5), mems, '咖啡',
+    { ...opts, timeoutMs: 5000 }, undefined, quiet, diagNormal);
+  check('rebuild:正常写完不标记 partial', normalDone?.partial === undefined && normalDone?.truncated === false,
+    JSON.stringify({ partial: normalDone?.partial ?? null, truncated: normalDone?.truncated ?? null }));
+
   // C:提示词里的篇幅要求必须跟着配置走,否则模型自己写 400 字就停,
   // maxOutputChars 调到 800 也永远用不上(截断逻辑长期空转)。
   const { buildRebuildSystem } = await import(`${distUrl}rebuild.js`);

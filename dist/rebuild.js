@@ -114,6 +114,17 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         ac.abort();
     }, opts.timeoutMs);
     const sink = { text: '' };
+    // 截断要「引流」而不是「损失」:告诉调用方后面还有,以及去哪看全文。
+    // 硬 slice 会让模型以为记忆本身就这么短,反而更容易编造缺失的细节。
+    const buildResult = (source, partial) => {
+        const truncated = source.length > opts.maxOutputChars;
+        const text = truncated
+            ? `${source.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
+            : source;
+        return partial
+            ? { text, sourceIds: memories.map((m) => m.id), truncated, partial: true }
+            : { text, sourceIds: memories.map((m) => m.id), truncated };
+    };
     try {
         await streamText(ctx, route, buildRebuildSystem(opts.maxOutputChars), user, opts, ac.signal, sink);
         const raw = sink.text.trim();
@@ -122,13 +133,20 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
                 diag.reason = timedOut ? 'timeout' : 'empty';
             return undefined;
         }
-        // 截断要「引流」而不是「损失」:告诉调用方后面还有,以及去哪看全文。
-        // 硬 slice 会让模型以为记忆本身就这么短,反而更容易编造缺失的细节。
-        const truncated = raw.length > opts.maxOutputChars;
-        const trimmed = truncated
-            ? `${raw.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
-            : raw;
-        return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated };
+        // 被掐断 ≠ 必然抛异常:实测宿主在 abort 后可能把流「正常结束」,
+        // 那时 for-await 平静返回,异常分支根本进不来 —— 半句话会被当成完整回忆注入
+        // (2026-12-01 首轮:44 字断在「我提了两个新」,日志里 truncated/partial 全是空)。
+        // 所以「有没有说完」必须自己判,不能只靠异常。
+        if (timedOut) {
+            if (raw.length < PARTIAL_MIN_CHARS) {
+                if (diag)
+                    diag.reason = 'timeout';
+                return undefined;
+            }
+            logger.info(`[recall-rebuild] 重建被掐断(未抛错),保留已生成的 ${raw.length} 字`);
+            return buildResult(raw, true);
+        }
+        return buildResult(raw, false);
     }
     catch (err) {
         // 超时也要抢救:模型已经吐出来的那部分是真话,只是没说完。
@@ -136,12 +154,8 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         // 直接丢掉换成「本轮无记忆」是最差的选择:代价已经付了,收益却全扔。
         const partial = sink.text.trim();
         if (timedOut && partial.length >= PARTIAL_MIN_CHARS) {
-            const truncated = partial.length > opts.maxOutputChars;
-            const trimmed = truncated
-                ? `${partial.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
-                : partial;
             logger.info(`[recall-rebuild] 重建超时,保留已生成的 ${partial.length} 字`);
-            return { text: trimmed, sourceIds: memories.map((m) => m.id), truncated, partial: true };
+            return buildResult(partial, true);
         }
         if (diag)
             diag.reason = timedOut ? 'timeout' : 'error';

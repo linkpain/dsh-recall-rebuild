@@ -460,6 +460,7 @@ flowchart LR
 - [x] 修 `rebuild.enabled=false` 的语义(原实现整段跳过,连巩固与检索都不再发生;现只降级为原文注入)、检索 query 过滤工具输出污染(`[tool/...]`/`[event/...]`/`[dsh-...]` 前缀)—— v0.1.26;
 - [x] 巩固层可信度:命中抬升 0.05 → 0.02(原值让 74% 的记忆顶在 0.95 上限)、同前缀簇合并、跨轮语义补边、容量淘汰按 keepScore 而非纯时间 —— v0.1.26;
 - [x] 修巩固层「垄断回忆」:active 条目加相关性门槛(`consolidate.activeMinSimilarity` 0.2,拿真实碎片回放标定)、`priority` 从恒 10 改为按相似度 6–10、底层碎片 / 巩固直取 / 联想扩散**分池配额**(原先一次全局排序会把检索结果整体挤出);`touch` 挪到「真的用上了」之后(原先每轮无差别 touch 整份列表,`dormant` 在生产环境恒为 0);重建 prompt 的字数要求改为跟随 `maxOutputChars`;重建失败降级为原文碎片注入;阻塞补做独立预算 `prefetchFallbackTimeoutMs` 3500;巩固层存储容量淘汰 `consolidate.maxEntries` —— v0.1.27;
+- [x] 修「被掐断的重建被当成完整回忆」:模型流在 abort 之后若**平静结束**(不抛异常),`await streamText(...)` 正常返回就直接走成功路径,`timedOut` 标志蓄好了却没人看 —— 2026-12-01 重启后的首轮就是这样注入了 44 字的半句话,而日志里 `truncated` / `partial` 全空,看起来像「模型正常写完」。翻历史日志,23 次有正文的重建里 7 次(30%)结尾是断句。现在成功路径先看 `timedOut`:够长(≥ 60 字)保留正文并标 `partial: true`,不够长则记 `timeout` 返回空、交给「重建失败降级为原文碎片」—— v0.1.28;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)
@@ -485,7 +486,7 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(400 条运行时断言)
+npm test                  # build + scripts/verify.mjs(406 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
 npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)

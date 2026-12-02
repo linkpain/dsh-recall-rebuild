@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.26",
+  "version": "0.1.28",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",

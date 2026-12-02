@@ -8,6 +8,12 @@
 
 暂无。
 
+## [0.1.28] - 2026-12-01
+
+### Fixed
+
+- **被掐断的重建会被当成完整回忆注进去**。`rebuildMemory` 原先只把「超时」当作 `catch` 里的事:模型流被 abort 后若抛异常,走抢救分支;但实测宿主也可能在 abort 之后把流**平静结束**,此时 `await streamText(...)` 正常返回,代码直接走「成功路径」——`timedOut` 标志蓄好了却没人看,半句话就这样被当成本轮完整的回忆注入。2026-12-01 重启后的首轮就是这个形态:注入正文 44 字断在「…我提了两个新」,而日志里 `truncated` / `partial` 全空,看起来像模型「正常写完」。翻历史日志,23 次有正文的重建里 7 次结尾是断句(30%),其中 3 次只有 32 字。现在成功路径会先看 `timedOut`:为真且够长(≥ `PARTIAL_MIN_CHARS` 60)则照旧保留正文并标 `partial: true`,不够长则记 `diag.reason = 'timeout'` 返回空、交给调用方降级为原文碎片 —— 半句话冒充回忆,比空一轮更糟。截断拼接逻辑抽成 `buildResult(source, partial)`,正常/超时两条路径共用。
+
 ## [0.1.27] - 2026-12-01
 
 这一批全部来自对**生产巩固层数据**(352 条记忆 / 79 轮真实日志)的复盘,核心是「注入的回忆为什么会跑题」:一批高置信的通用条目把真实检索结果整体挤掉了,而置信度本身又是失真的。
@@ -221,7 +227,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/linkpain/dsh-recall-rebuild/releases/tag/v0.1.25
