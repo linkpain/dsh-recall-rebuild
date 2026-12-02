@@ -8,6 +8,19 @@
 
 暂无。
 
+## [0.1.30] - 2026-12-02
+
+0.1.29 装上去之后设置页「回忆重建」没出现。这一版修的是它为什么没出现 —— 两个独立的原因,任何一个都足以让它彻底消失,而且都不报错。
+
+### Fixed
+
+- **客户端声明里少了设置相关的宿主 UI 模块**。`dsh.client.inject` 原先只有 `@deepseek-ai/dsh-client-ui-layout` 与 `@deepseek-ai/dsh-client-ui-conversation`,没有 `ui-settings` / `ui-slots` / `ui-settings-plugins`。宿主因此根本不声明 `settings.section` 这个槽,而 `ctx.slots.inject('settings.section', …)` 的语义正是「等槽出现再跑」——槽永不出现,回调永不执行,界面上没有任何报错,只表现为设置里少一页。对照本机另外三个有设置页的插件(`dsh-connect-trae`、`dsh-connect-workbuddy`、`dsh-better-sidebar`),它们都显式声明了这些模块。现在补齐三个。
+- **`sync-plugin` 漏拷 `lib/`,客户端入口永远是旧的**。同步脚本只镜像 `ui/` 与 `dist/`,而 `lib/client.js` 是**手写预编译单文件**,不在 tsc 产物里 —— 于是每次同步后服务端代码是新的、客户端代码是旧的。这次 0.1.29 就是:profile 里 `dist/web.js` 有 18 处 settings 命中、`dist/settings-override.js` 字段齐全,而 `lib/client.js` 还是一个月前那份,`grep -c settings` = 0,客户端从来没注册过设置页。镜像列表已改为 `['ui', 'dist', 'lib']` 并加注释说明 `lib/` 最容易被忘。
+
+### Tests
+
+- `verify-sea.mjs` 128 → **131** 条:新增三条断言检查 `dsh.client.inject` 是否声明 `ui-settings` / `ui-slots` / `ui-settings-plugins` —— 这类缺失不会抛错,只能靠断言守住。
+
 ## [0.1.29] - 2026-12-01
 
 这一版来自对生产库 352 条巩固条目的逐条翻查:同一件事被存了四五份,而系统里没有任何机制会去收敛它们。附带把「改开关要翻配置文件」和「二次开发没地方反馈」两件事一起解决。
@@ -259,7 +272,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.26...v0.1.27

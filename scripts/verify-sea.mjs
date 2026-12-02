@@ -291,9 +291,14 @@ check('设置页与导航图标用同一个 id',
   JSON.stringify([settingsReg && settingsReg.opts.id, settingsIconReg && settingsIconReg.opts.id]));
 check('设置页 id 与插件名一致(导航行可辨认)',
   Boolean(settingsReg && settingsReg.opts.id === 'recall-rebuild'), String(settingsReg && settingsReg.opts.id));
-check('设置页有中文标签且不与其他页撞名',
-  Boolean(settingsReg && typeof settingsReg.opts.label === 'string' && settingsReg.opts.label.length > 0),
-  String(settingsReg && settingsReg.opts.label));
+// label 可以是字面串,也可以是取值函数 —— 宿主渲染导航行时按函数取值,
+// 本机三个有设置页的插件都用函数形状。两种都接受,但必须取得到非空串。
+const settingsLabel = (() => {
+  const raw = settingsReg && settingsReg.opts.label;
+  const v = typeof raw === 'function' ? raw() : raw;
+  return typeof v === 'string' ? v : '';
+})();
+check('设置页有中文标签且不与其他页撞名', settingsLabel.length > 0, JSON.stringify(settingsLabel));
 const settingsEl = settingsReg ? settingsReg.comp({}) : null;
 check('设置页是 iframe', Boolean(settingsEl && settingsEl.type === 'iframe'));
 check('设置页指向 /settings/ 路由',
@@ -425,6 +430,13 @@ check('dsh.client.platform = web', pkg.dsh?.client?.platform === 'web');
 check('dsh.client.inject 声明 layout/conversation',
   (pkg.dsh?.client?.inject ?? []).some((s) => s.includes('ui-layout')) && (pkg.dsh?.client?.inject ?? []).some((s) => s.includes('ui-conversation')));
 check('files 含 lib 与 ui', pkg.files.includes('lib') && pkg.files.includes('ui'));
+// 设置页入口能出现的前提:客户端声明了设置相关的宿主 UI 模块。
+// 少了这三个,slot 根本不声明,ctx.slots.inject('settings.section') 会一直等下去,
+// 界面上看不到任何报错 —— 只表现为「设置里没有这一页」。
+const injectList = pkg.dsh?.client?.inject ?? [];
+for (const mod of ['ui-settings', 'ui-slots', 'ui-settings-plugins']) {
+  check(`dsh.client.inject 声明 ${mod}`, injectList.some((s) => s.includes(mod)), injectList.join(','));
+}
 
 console.log(failed === 0 ? '\n全部通过' : `\n${failed} 项失败`);
 process.exitCode = failed === 0 ? 0 : 1;

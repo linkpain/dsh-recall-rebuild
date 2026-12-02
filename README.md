@@ -378,6 +378,14 @@ flowchart LR
 
 覆盖值同样是「越界就丢」:数字超出范围、枚举不在选项里、类型不对,保存时直接拒绝并提示,不会写进文件。
 
+### 设置里没有「回忆重建」这一页
+
+先确认三件事,顺序就是从近到远:
+
+1. **有没有重启**:客户端 bundle 只在 DSH 启动时装配,热加载不会补上导航行。
+2. **插件目录里的客户端文件是不是新的**:装完之后跑一次 `node scripts/sync-plugin.mjs`(或重装插件),然后看 profile 下 `node_modules/dsh-recall-rebuild/lib/client.js` 里有没有 `settings.section`。`lib/` 是手写预编译文件、不在 tsc 产物里,同步脚本 0.1.30 之前只镜像 `ui/` 与 `dist/` —— 服务端更新了、客户端还是旧的,表现就是「页面上什么都没有」。
+3. **包清单里有没有声明设置相关的宿主模块**:`package.json` 的 `dsh.client.inject` 必须包含 `@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-slots`、`@deepseek-ai/dsh-client-ui-settings-plugins`。缺了宿主就不会声明 `settings.section` 槽,而插件是「等槽出现才注册」,于是静默地什么都不发生 —— 不报错、不告警,只是少一页。`verify-sea.mjs` 里有三条断言专门盯这个。
+
 ## 观测:怎么判断重建是否真的更好
 
 每轮运行后,打开日志目录(`~/.dsh/recall-rebuild/logs/`):
@@ -462,6 +470,7 @@ flowchart LR
 - [x] 修巩固层「垄断回忆」:active 条目加相关性门槛(`consolidate.activeMinSimilarity` 0.2,拿真实碎片回放标定)、`priority` 从恒 10 改为按相似度 6–10、底层碎片 / 巩固直取 / 联想扩散**分池配额**(原先一次全局排序会把检索结果整体挤出);`touch` 挪到「真的用上了」之后(原先每轮无差别 touch 整份列表,`dormant` 在生产环境恒为 0);重建 prompt 的字数要求改为跟随 `maxOutputChars`;重建失败降级为原文碎片注入;阻塞补做独立预算 `prefetchFallbackTimeoutMs` 3500;巩固层存储容量淘汰 `consolidate.maxEntries` —— v0.1.27;
 - [x] 修「被掐断的重建被当成完整回忆」:模型流在 abort 之后若**平静结束**(不抛异常),`await streamText(...)` 正常返回就直接走成功路径,`timedOut` 标志蓄好了却没人看 —— 2026-12-01 重启后的首轮就是这样注入了 44 字的半句话,而日志里 `truncated` / `partial` 全空,看起来像「模型正常写完」。翻历史日志,23 次有正文的重建里 7 次(30%)结尾是断句。现在成功路径先看 `timedOut`:够长(≥ 60 字)保留正文并标 `partial: true`,不够长则记 `timeout` 返回空、交给「重建失败降级为原文碎片」—— v0.1.28;
 - [x] 修「近重复不收敛」:改口判定补一条「同一件事的措辞漂移」通道(虚词互换才放行、实词与数字替换一律出局、单侧差异 ≤8 字),并让它与「整句是另一句的一部分」互斥——原先两道闸互补留洞,同一件事的四种说法可以长期并存;新增 `findDuplicatePairs` 在巩固时按 `keepScore` 收敛存量近重复(只标 `superseded`,可 `edit` 翻案);设置页(13 个开关 + 运行统计 + 一键还原)与 README 二次开发反馈入口 —— v0.1.29;
+- [x] 修「设置页装好了却看不见」:两个独立原因,都静默。一是 `dsh.client.inject` 没声明 `ui-settings` / `ui-slots` / `ui-settings-plugins`,宿主就不会声明 `settings.section` 槽,而插件是「等槽出现才注册」—— 槽永不出现,回调永不执行,界面上零报错;二是 `sync-plugin` 只镜像 `ui/` 与 `dist/`,漏掉手写的 `lib/client.js`,于是每次同步后服务端是新的、客户端还是旧的。现在补齐声明、镜像列表加 `lib`、`verify-sea.mjs` 加三条断言盯住声明 —— v0.1.30;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)
@@ -498,7 +507,7 @@ npm pack --dry-run        # 检查发布包内容
 
 > `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**128 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
+单独的识海验证:`node scripts/verify-sea.mjs`(**131 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
 
 两个联调用的辅助脚本(不随包发布):
 
