@@ -17,7 +17,7 @@ import { registerRecallRebuild } from './recall.js';
 import { NamespaceStore } from './namespace.js';
 import { RebuildLogger } from './observability.js';
 import { ConsolidatedStore } from './consolidated.js';
-import { runConsolidation } from './consolidate.js';
+import { runConsolidation, runForgetScan } from './consolidate.js';
 import { registerRecallRebuildCommands } from './commands.js';
 import { mountSeaWeb } from './web.js';
 import { applyOverride, readOverride } from './settings-override.js';
@@ -193,8 +193,24 @@ export async function apply(ctx: Context, rawConfig: RecallRebuildConfig): Promi
   // 在空闲间隙异步跑,绝不阻塞对话;失败保留 pending 下次再试。
   const runIfDue = async () => {
     try {
-      if (consolidated.shouldRun(config.consolidate, Date.now())) {
+      const now = Date.now();
+      const willConsolidate =
+        config.consolidate.enabled && consolidated.shouldRun(config.consolidate, now);
+      if (willConsolidate) {
+        // 巩固轮内部的遗忘扫描已经跑过,不必再跑一次(两次扫描的睡眠预算会叠加,
+        // 等于把限流悄悄放宽一倍)。
         await runConsolidation(ctx, store, consolidated, config.consolidate, logger);
+      } else if (config.consolidate.enabled) {
+        // 纯遗忘轮:没有足够碎片要巩固,但「该忘的」不该陪着一起等。
+        // 0.1.32 的教训 —— 遗忘原先只挂在巩固轮上,pending 不到 40 条就一轮都不跑,
+        // 于是 84% 的条目憋到同一个到期窗口里集体睡着。
+        const { decayed, revived } = runForgetScan(consolidated, config.consolidate, logger, now);
+        if (decayed > 0 || revived > 0) {
+          consolidated.saveAll();
+          logger.info(
+            `[recall-rebuild] 遗忘扫描(无巩固轮): 遗忘 ${decayed} 条, 唤醒 ${revived} 条`,
+          );
+        }
       }
     } catch (err) {
       logger.warn(

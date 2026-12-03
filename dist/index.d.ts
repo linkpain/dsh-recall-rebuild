@@ -17,6 +17,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        ttfbTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -29,6 +30,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        ttfbTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -75,6 +77,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         dir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         minFragments: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        pendingMaxAgeMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         minIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         checkIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -98,6 +101,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         dir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         minFragments: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        pendingMaxAgeMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         minIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         checkIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -160,6 +164,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        ttfbTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -172,6 +177,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         temperature: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        ttfbTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -218,6 +224,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         dir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         minFragments: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        pendingMaxAgeMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         minIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         checkIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -241,6 +248,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         dir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         minFragments: import("@deepseek-ai/schemastery").default<number, number, "defined">;
+        pendingMaxAgeMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         minIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         checkIntervalMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         maxFragmentsPerRun: import("@deepseek-ai/schemastery").default<number, number, "defined">;

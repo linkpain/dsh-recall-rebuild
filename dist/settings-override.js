@@ -58,6 +58,16 @@ export const SETTING_FIELDS = [
         unit: 'ms',
     },
     {
+        key: 'rebuild.ttfbTimeoutMs',
+        kind: 'number',
+        label: '等模型开口',
+        hint: '从发出请求到第一个字到达的上限。超了就本轮不注入(0 等待)。实测超时的轮次多半是「还没开口」而不是「写不完」,所以它比总超时更值得调。',
+        min: 0,
+        max: 30000,
+        step: 500,
+        unit: 'ms',
+    },
+    {
         key: 'rebuild.maxOutputChars',
         kind: 'number',
         label: '回忆字数上限',

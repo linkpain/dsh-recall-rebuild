@@ -35,6 +35,18 @@ export interface RebuildOptions {
      */
     timeoutMs: number;
     /**
+     * 首字预算(ms):从发起请求到第一个字到达的最大等待。**总超时的子闸,不是第二段预算。**
+     *
+     * 依据:线上 25 轮带计时的日志里,失败的两次(4194ms 只出 97 字、4186ms 只出 86 字)
+     * 按实测 130~170 字/秒,写完 97 字只要 0.6 秒 —— 那 3.6 秒全花在首字之前;
+     * 而完整成功的两次是 4323/5005ms 产出 558~725 字。一个总闸门对这两种情况一视同仁,
+     * 于是「模型排队、首字迟迟不来」的轮次也要等满 timeoutMs 才被告知「本轮没有记忆」。
+     * 加这道子闸之后,最坏等待从 timeoutMs 砍到 ttfbTimeoutMs;首字到了只是撤闸,
+     * 生成仍受 timeoutMs 这个总上限约束,最坏总时长一分钟都不多。
+     * 0 = 用内置默认(4000);上限不会超过 timeoutMs。日志 timedOutPhase 会写明清在哪段。
+     */
+    ttfbTimeoutMs: number;
+    /**
      * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
      * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
      */
@@ -291,6 +303,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        ttfbTimeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
@@ -303,6 +316,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        ttfbTimeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
@@ -349,6 +363,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         dir: Schema<string, string, "defined">;
         minFragments: Schema<number, number, "defined">;
+        pendingMaxAgeMs: Schema<number, number, "defined">;
         minIntervalMs: Schema<number, number, "defined">;
         checkIntervalMs: Schema<number, number, "defined">;
         maxFragmentsPerRun: Schema<number, number, "defined">;
@@ -372,6 +387,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         dir: Schema<string, string, "defined">;
         minFragments: Schema<number, number, "defined">;
+        pendingMaxAgeMs: Schema<number, number, "defined">;
         minIntervalMs: Schema<number, number, "defined">;
         checkIntervalMs: Schema<number, number, "defined">;
         maxFragmentsPerRun: Schema<number, number, "defined">;
@@ -434,6 +450,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        ttfbTimeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
@@ -446,6 +463,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         temperature: Schema<number, number, "defined">;
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
+        ttfbTimeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
         prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
@@ -492,6 +510,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         dir: Schema<string, string, "defined">;
         minFragments: Schema<number, number, "defined">;
+        pendingMaxAgeMs: Schema<number, number, "defined">;
         minIntervalMs: Schema<number, number, "defined">;
         checkIntervalMs: Schema<number, number, "defined">;
         maxFragmentsPerRun: Schema<number, number, "defined">;
@@ -515,6 +534,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         dir: Schema<string, string, "defined">;
         minFragments: Schema<number, number, "defined">;
+        pendingMaxAgeMs: Schema<number, number, "defined">;
         minIntervalMs: Schema<number, number, "defined">;
         checkIntervalMs: Schema<number, number, "defined">;
         maxFragmentsPerRun: Schema<number, number, "defined">;

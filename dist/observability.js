@@ -162,6 +162,9 @@ export class RebuildLogger {
             ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
             ...(partial.truncated ? { truncated: true } : {}),
             ...(partial.partial ? { partial: true } : {}),
+            ...(partial.diag?.ttftMs !== undefined ? { ttftMs: partial.diag.ttftMs } : {}),
+            ...(partial.diag?.genMs !== undefined ? { genMs: partial.diag.genMs } : {}),
+            ...(partial.diag?.timedOutPhase ? { timedOutPhase: partial.diag.timedOutPhase } : {}),
             ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
         };
         try {

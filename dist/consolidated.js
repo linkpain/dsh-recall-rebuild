@@ -23,16 +23,43 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * 置信度:来源碎片越多越稳(0.25 起,每多 1 条 +0.1,封顶 0.9)。
  *
- * 起点必须低于默认 confidenceThreshold(0.4):否则「只被单次观察支撑」的条目
- * 一开始就 ≥0.6,isDormant 的第一条分支永远命中,遗忘扫描成为死代码。
- * 现在的语义是:1 条碎片 → 0.35(脆弱,长期不再被想起就会休眠),
- * 2 条 → 0.45(过线,稳定),碎片越多越稳。
+ * 0.1.33 之前这里**只吃碎片数**,于是生产库 352 条里 281 条(80%)卡在同一个
+ * 0.35 —— 因为其中 304 条只有 1 条来源碎片。一个只在 0.35 和 0.45 之间取值的
+ * 「置信度」其实不是置信度,是碎片计数器的换皮:它无法回答「这两条 1 碎片条目
+ * 哪个更可信」,而这个区别是真实存在的(见 support 参数)。
+ *
+ * support 是「抽象有没有走样」:本轮碎片与产出陈述的平均相似度。同样 1 条碎片,
+ * 原样复述(0.9)与概括到失焦(0.2)的可信度不该一样。缺省不算(迁移时只有
+ * sourceIds 计数,没有原文可算)。
  *
  * 从 consolidate.ts 挪到这里:数据迁移(normalizeOnLoad)要用同一个公式重算,
  * 两处各写一份迟早会漂。
  */
-export function calcConfidence(fragmentCount) {
-    return Math.min(0.9, 0.25 + fragmentCount * 0.1);
+export function calcConfidence(fragmentCount, support) {
+    const base = Math.min(0.9, 0.25 + fragmentCount * 0.1);
+    if (support === undefined || !Number.isFinite(support))
+        return base;
+    // 只用高于 0.3 的部分,且不减分:概括本来就会改动字面,支撑度低只说明「这次
+    // 抽象改动大」,不代表这条陈述是错的 —— 把它扣到基准分以下,等于用一个文本
+    // 相似度去否决一条刚由 LLM 从证据里提炼出来的事实。
+    const bonus = (0.25 * Math.max(0, Math.min(1, support) - 0.3)) / 0.7;
+    return Math.min(0.95, Math.round((base + bonus) * 1000) / 1000);
+}
+/**
+ * 证据支撑度:产出陈述与本轮各条碎片的平均相似度(0..1)。
+ *
+ * 语义是「这次抽象守不守得住原文」,不是「这段文本好不好」。所以取平均值而不是
+ * 最大值:一簇 5 条里 1 条高度吻合、4 条对不上,平均下来会露馅,最大值会被
+ * 那条吻合的掩盖。
+ */
+export function evidenceSupport(evidence, statement) {
+    const list = evidence.filter((e) => typeof e === 'string' && e.length > 0);
+    if (list.length === 0)
+        return 0;
+    let sum = 0;
+    for (const e of list)
+        sum += similarity(statement, e);
+    return sum / list.length;
 }
 /** 中文 2-gram + 空白词的 token 集合(用于轻量相似度聚类,无需 LLM)。 */
 const STOP = new Set([
@@ -628,17 +655,64 @@ export function confidenceStats(memories, ceiling = SATURATION_CEILING) {
     };
 }
 /**
- * 遗忘判定:置信度过低 **且** 长期未命中 → dormant。
+ * 休眠窗口(天):一条记忆要沉默多久才算「想不起来了」。
  *
- * 两个条件必须同时成立,顺序也就有讲究:
- * 1. 先看置信度 —— 高置信的稳定记忆永不遗忘(用户明确表达过的偏好不能说没就没);
- * 2. 再看活跃度 —— 最近 dormantDays 天内命中过就继续保留;
- * 3. 最后看使用强度 —— 命中过 PIN_TOUCH_COUNT 次以上的条目视为「用过」,不过期。
+ * 为什么不是一个恒定的 dormantDays:
+ * 0.1.32 实测 339 条 active 里 284 条(84%)会在 2026-12-27 ~ 12-31 这五天里
+ * 集体休眠 —— 因为它们都是 11-27 ~ 12-01 那几天集中巩固出来的,而旧判据只看
+ * 「沉默有没有超过 30 天」,与条目自己的证据强度无关。于是「遗忘」不是逐条发生的,
+ * 而是一次性悬崖:同一天 84% 的记忆一起睡着,而每轮唤醒上限只有 2 条。
  *
- * 之前这套判定是死代码:consolidate.calcConfidence 的下限让 confidence 恒 ≥ 0.6,
- * 而默认 confidenceThreshold 是 0.4,第一条分支永远 return false,遗忘从未发生。
- * 修在源头(calcConfidence 允许落到阈值以下)而不是在这里放宽条件,这样
- * 「低置信」仍然真实反映「这条记忆只被单次观察支撑」。
+ * 现在窗口由置信度决定:高出 confidenceThreshold 越多,给的沉默期越长
+ * (0.4 → 1 倍,0.65 → 2 倍,0.9 → 3 倍)。0.35 的条目窗口最短,这不是惩罚,
+ * 而是如实反映「它只有一次观察支撑」—— 但它是**留得短**,不是**统一处死**。
+ * 命中过 PIN_TOUCH_COUNT 次以上直接不睡,这条硬钉留在 isDormant 里。
+ *
+ * 光有渐变窗口还不够:生产库 281/339 条置信度都是 0.35,同一批在同一个窗口里
+ * 到期,仍然会在同一周集体睡着。真正的解法在扫描侧 —— consolidate.ts 每轮
+ * 最多让一批(按 keepScore 从低到高)入睡,把悬崖摊成缓坡,见 forgetSleepBudget。
+ *
+ * 注意窗口是「沉默多久」而不是「创建多久」:lastRecalledAt 优先,命中一次就重置。
+ */
+export function dormancyWindowDays(m, opts) {
+    const base = Math.max(1, opts.dormantDays);
+    // 置信度系数:高出阈值越多越难睡。阈值本身是拐点,不是闸门。
+    const above = Math.max(0, (m.confidence ?? 0) - opts.confidenceThreshold);
+    return base * (1 + above * 4);
+}
+/**
+ * 单轮遗忘预算:一次巩固最多让多少条入睡。
+ *
+ * 为什么要设上限:0.1.32 实测 284/339 条(84%)的沉默期会在 2026-12-27 ~ 12-31
+ * 这五天里同时到期。于是一次巩固扫描就把 84% 的记忆一起改写成 dormant ——
+ * 这不是「逐渐遗忘」,是同一天的系统性脑梗:候选池瞬间缩到 16%,而每轮唤醒
+ * 上限只有 2 条,回不来。
+ *
+ * 一次只睡一批(按 keepScore 从低到高,最该忘的先忘),剩下的下次再来。这样
+ * 「遗忘」重新变成分布在多轮里的过程,而不是一个时间点上的批量操作,而且
+ * 评分高的条目天然最后才睡。
+ *
+ * 下限 4 条:库很大时 10% 已经很多,库很小(比如 10 条)时 10% 就是 1 条,
+ * 那样一次巩固只睡 1 条会拖太久。上限不设 —— 库越小 10% 越小,但 4 条兜底
+ * 已经足够让 10 条的库在两三轮内完成。
+ */
+export function forgetSleepBudget(activeCount) {
+    return Math.max(4, Math.ceil(Math.max(0, activeCount) * 0.1));
+}
+/**
+ * 遗忘判定:沉默超过自己的窗口 **且** 没被真正用过 → dormant。
+ *
+ * 顺序还是有讲究:
+ * 1. 先看使用强度 —— 命中过 PIN_TOUCH_COUNT 次以上的条目视为「用过」,不睡;
+ * 2. 再看沉默时长 —— 与 dormancyWindowDays 算出的**自己的**窗口比,而不是与
+ *    全库同一个 dormantDays 比。这一条是 0.1.33 的改动:旧实现第一行是
+ *    `if (m.confidence >= opts.confidenceThreshold) return false;`,于是 339 条里
+ *    295 条(84%)因为都卡在 0.35 而共享同一条生死判据,同一周集体睡着。
+ *    把阈值从「闸门」改成「拐点」之后,置信度才真的在决定「还能留多久」。
+ *
+ * 高置信条目不再是**永不**遗忘,而是窗口极长(0.9 → 3 倍)。没有任何一条记忆
+ * 该是永久免疫的:4 个月没被提起的高置信条目,允许它睡着,被提及时靠
+ * reviveSimilarity 醒回来 —— 这比「永占候选名额」诚实。
  *
  * status 不参与判定。这里曾经第一行是 `if (m.status === 'dormant') return true;`,
  * 它把休眠变成单向的:睡着之后这里永远返回 true,而召回侧又只遍历 active 条目,
@@ -647,12 +721,10 @@ export function confidenceStats(memories, ceiling = SATURATION_CEILING) {
  * 睡着之后被重新提起(命中 / 编辑)就能醒。
  */
 export function isDormant(m, now, opts) {
-    if (m.confidence >= opts.confidenceThreshold)
-        return false;
     if (m.touchCount >= PIN_TOUCH_COUNT)
         return false;
     const last = m.lastRecalledAt ?? m.createdAt;
-    return now - last > opts.dormantDays * DAY_MS;
+    return now - last > dormancyWindowDays(m, opts) * DAY_MS;
 }
 /**
  * 决定一条巩固条目本轮是否注入、是否需要唤醒。
@@ -934,7 +1006,10 @@ export class ConsolidatedStore {
         m.content = content;
         m.confidence = Math.max(m.confidence, Math.min(0.95, opts.confidenceThreshold + 0.3));
         m.updatedAt = now;
-        // 用户手改 = 重新主张这条记忆:曾被取代的也翻案,不再背 superseded 的包袱
+        // 用户手改 = 重新主张这条记忆:沉默期归零(与 reinforceMany 同理),否则
+        // 一条 createdAt 很老、用户刚刚亲手修正的记忆会在下一轮扫描里立刻睡着。
+        m.lastRecalledAt = now;
+        // 曾被取代的也翻案,不再背 superseded 的包袱
         delete m.supersededBy;
         delete m.supersededAt;
         m.status = isDormant(m, now, opts) ? 'dormant' : 'active';
@@ -957,6 +1032,10 @@ export class ConsolidatedStore {
                 continue;
             m.confidence = Math.min(0.95, m.confidence + REINFORCE_CONFIDENCE_GAIN);
             m.updatedAt = now;
+            // 又被观察到了 = 沉默期归零。不重置的话,一条刚刚被重新确认的老记忆
+            // 仍然按它的 createdAt 计算沉默天数:置信度从 0.35 涨到 0.45 也救不回来
+            // (窗口 30 → 36 天,而它已经沉默 40 天),「重复观察抬高置信度」就成了空转。
+            m.lastRecalledAt = now;
             m.status = isDormant(m, now, opts) ? 'dormant' : 'active';
             changed += 1;
         }
@@ -1219,11 +1298,31 @@ export class ConsolidatedStore {
     metaInfo() {
         return { ...this.meta };
     }
-    /** 触发判定:pending 数量达标 且 距上次巩固超过最短间隔。 */
+    /**
+     * 触发判定:pending 数量达标 且 距上次巩固超过最短间隔。
+     *
+     * pendingMaxAgeMs 是「碎片不许烂在队列里」的兜底。0.1.32 实测 pending 长期停在
+     * 27~31 条,而门槛是 40 —— 差 9 条就一轮都不跑,于是巩固停了,连带遗忘扫描
+     * 也一起停了(遗忘原先只挂在巩固轮上),队列里最老的碎片在那儿躺了好几天。
+     * 碎片的时效性是有价的:一条上周的观察,这周才被抽象成「稳定事实」,中间那
+     * 段对话早就没有上下文了。
+     *
+     * 所以除了「够多」,再给一条「够久」:队首碎片超过 pendingMaxAgeMs 就放行,
+     * 哪怕只有几条。不传(或传 0)退回只按数量判定。
+     */
     shouldRun(opts, now) {
-        if (this.pending().length < opts.minFragments)
+        const pending = this.pending();
+        if (pending.length === 0)
             return false;
-        return now - this.meta.lastRunAt > opts.minIntervalMs;
+        if (now - this.meta.lastRunAt <= opts.minIntervalMs)
+            return false;
+        if (pending.length >= opts.minFragments)
+            return true;
+        const maxAge = opts.pendingMaxAgeMs ?? 0;
+        if (maxAge <= 0)
+            return false;
+        const oldest = pending.reduce((min, p) => (p.ts < min ? p.ts : min), Number.POSITIVE_INFINITY);
+        return Number.isFinite(oldest) && now - oldest > maxAge;
     }
 }
 /** 给 verify 用的纯函数:从 LLM 原始输出解析巩固 JSON。 */

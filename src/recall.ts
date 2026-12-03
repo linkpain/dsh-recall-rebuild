@@ -786,6 +786,9 @@ export function registerRecallRebuild(
         const cacheKey = prefetchKey(memories, userKey);
         let rebuilt: RebuildResult | undefined;
         let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | 'raw-prefetch' | 'fallback' | undefined;
+        // 当轮阻塞重建的计时诊断:ttftMs(首字)/genMs(生成)/chars(产出)一起写进日志。
+        // 没有这三个数,「4186ms 只回 97 字」这种轮次永远只能猜是超时还是模型空转。
+        let rebuildDiag: RebuildDiagnostics | undefined;
         if (!cfg.rebuild.enabled) {
           // 重建被关掉 ≠ 插件静默:检索/巩固照旧,只把「生成式回忆」降级为「原文回忆」。
           const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
@@ -822,7 +825,8 @@ export function registerRecallRebuild(
                   : cfg.rebuild.timeoutMs;
               const fallbackOpts =
                 budgetMs === cfg.rebuild.timeoutMs ? cfg.rebuild : { ...cfg.rebuild, timeoutMs: budgetMs };
-              rebuilt = await rebuildMemory(ctx, memories, query, fallbackOpts, payload.signal, logger);
+              rebuildDiag = {};
+              rebuilt = await rebuildMemory(ctx, memories, query, fallbackOpts, payload.signal, logger, rebuildDiag);
               if (rebuilt) {
                 rebuiltFrom = 'inline';
                 // 半截结果先拿来用,但**不进缓存**:下一轮值得再给一次完整重建的机会,
@@ -853,7 +857,8 @@ export function registerRecallRebuild(
           }
         } else {
           // prefetch=false:纯阻塞式重建(当轮记忆当轮可见,代价是等 LLM)
-          rebuilt = await rebuildMemory(ctx, memories, query, cfg.rebuild, payload.signal, logger);
+          rebuildDiag = {};
+          rebuilt = await rebuildMemory(ctx, memories, query, cfg.rebuild, payload.signal, logger, rebuildDiag);
           if (rebuilt) rebuiltFrom = 'inline';
         }
         if (!rebuilt || !rebuilt.text) {
@@ -885,7 +890,7 @@ export function registerRecallRebuild(
         } else {
           messages = appendInjection(decision.messages, injection);
         }
-        if (obsLog) obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, truncated: rebuilt.truncated, partial: rebuilt.partial, latencyMs: Date.now() - startedAt });
+        if (obsLog) obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, truncated: rebuilt.truncated, partial: rebuilt.partial, latencyMs: Date.now() - startedAt, diag: rebuildDiag });
         // 必须展开 decision:startsRequestSeries 等字段由宿主/其它监听器设置,
         // 只返回 { kind, messages } 会把它们丢掉(宿主文档明确要求 spread)。
         return { ...decision, messages };

@@ -21,6 +21,8 @@ export const recallRebuildSchema = Schema.object({
         temperature: Schema.number().min(0).max(1.5).default(0.7),
         maxTokens: Schema.number().min(64).max(4096).default(1024),
         timeoutMs: Schema.number().min(500).max(30000).default(8000),
+        // 首字预算:实测首字中位 3.6s,4s 覆盖大半;写不完由 timeoutMs 接着管。
+        ttfbTimeoutMs: Schema.number().min(0).max(30000).default(4000),
         prefetch: Schema.boolean().default(true),
         // 预取未命中时怎么办 —— 这是「本轮记忆新鲜度」与「本轮等待时间」的直接换算。
         //   'raw'  (默认) 立即用检索到的原文碎片注入(0 等待),同时后台为下一轮预取;
@@ -62,6 +64,9 @@ export const recallRebuildSchema = Schema.object({
         // 巩固一次要花的碎片数:抬高到 40 + 间隔 8 小时,是为了压住产出速率
         // (实测 20/6h 的组合跑出 114 条/天,8 天就撞 sea.maxNodes 上限,且 p50 只有 50 字)。
         minFragments: Schema.number().min(5).max(200).default(40),
+        // 碎片再少,放久了也要巩固:实测 pending 长期卡在 27~31 条(p 门槛 40),
+        // 于是一轮都不跑,连带遗忘扫描也停摆。12 小时没动过就放行,0 = 只看数量。
+        pendingMaxAgeMs: Schema.number().min(0).max(86400000 * 30).default(43200000),
         minIntervalMs: Schema.number().min(60000).max(86400000 * 7).default(28800000),
         checkIntervalMs: Schema.number().min(60000).max(86400000).default(3600000),
         maxFragmentsPerRun: Schema.number().min(10).max(200).default(50),

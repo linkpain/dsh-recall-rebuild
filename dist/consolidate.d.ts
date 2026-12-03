@@ -36,6 +36,27 @@ export interface ConsolidationResult {
     deduped: number;
 }
 /**
+ * 遗忘/唤醒扫描:决定这一轮谁睡着、谁醒来。
+ *
+ * 抽成独立函数(而不是留在 runConsolidation 里)是因为它有两个独立触发源:
+ * 巩固轮(有 pending 才会跑)和纯遗忘轮(没 pending 也要跑)。0.1.32 的悬崖正是
+ * 因为遗忘只挂在巩固轮上 —— 堆积不到 40 条碎片就不巩固,于是 84% 的记忆在
+ * 同一个窗口里一夜之间全睡着,而没有任何一轮中间过程把它们摊开。
+ *
+ * 三个设计点:
+ * 1. 入睡方向限流。一次只睡 forgetSleepBudget 条,按 keepScore 从低到高
+ *    (最该忘的先忘)。这样「遗忘」重新变成分布在多轮里的过程,而不是一个
+ *    时间点上的批量操作,评分高的条目天然最后才睡。
+ * 2. 唤醒方向不限流。醒过来是恢复,永远比睡着安全;限流反而会把「又被提起」
+ *    的证据压回去。
+ * 3. superseded 完全不参与。被取代的旧事实既不该睡(它已经是地下状态),
+ *    也不该醒(醒了就等于把刚纠正的错话重新说一遍)。
+ */
+export declare function runForgetScan(consolidated: ConsolidatedStore, opts: ConsolidateOptions, logger: LoggerLike, now: number): {
+    decayed: number;
+    revived: number;
+};
+/**
  * 执行一次巩固。返回执行结果;任何失败都不抛错:
  * 无路由/超时/解析失败 → 保留 pending,由调用方继续调度。
  */

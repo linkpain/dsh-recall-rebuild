@@ -61,7 +61,7 @@ function buildFragments(memories, opts) {
     }
     return frags;
 }
-async function streamText(ctx, route, system, user, opts, signal, sink) {
+async function streamText(ctx, route, system, user, opts, signal, sink, onFirstToken) {
     const stream = ctx.llm.stream({
         provider: route.provider,
         model: route.model,
@@ -76,12 +76,24 @@ async function streamText(ctx, route, system, user, opts, signal, sink) {
         maxTokens: opts.maxTokens,
         signal,
     });
+    const startedAt = Date.now();
+    let firstAt = 0;
     for await (const chunk of stream) {
         if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
+            if (firstAt === 0 && chunk.text.length > 0) {
+                firstAt = Date.now();
+                // 首字到了:把「等开口」的预算换成「写下去」的预算(见 rebuildMemory 里的说明)。
+                onFirstToken?.();
+            }
             sink.text += chunk.text;
         }
     }
-    return sink.text;
+    const endedAt = Date.now();
+    return {
+        text: sink.text,
+        ttftMs: firstAt > 0 ? firstAt - startedAt : undefined,
+        genMs: firstAt > 0 ? endedAt - firstAt : undefined,
+    };
 }
 /**
  * 执行一次重建式回忆。任何失败(无路由/超时/流中断/空输出)返回 undefined,
@@ -108,11 +120,43 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
     const onAbort = () => ac.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     // 自己掐的表要留痕:catch 里分不清「超时」和「调用报错」的话,日志就没法自证。
+    //
+    // 两道闸门,不是一个总超时。实测(25 轮带 diag 的日志)把这个区分逼了出来:
+    //   完整成功 4 次 —— 4323/5005ms 产出 558~725 字;
+    //   掐断 3 次   —— 4194ms 只有 97 字、4186ms 只有 86 字。
+    // 也就是说,失败的那几次**不是写不完,是还没开口**:按实测 130~170 字/秒,
+    // 97 字只要 0.6 秒,剩下的 3.6 秒全花在首字之前。一个 8 秒的总闸门对这两种情况
+    // 一视同仁,于是一旦撞上「模型排队、首字迟迟不来」,用户就要等满 8 秒才被告知
+    // 「本轮没有记忆」—— 最坏的等待时间花在了最没希望的那一半上。
+    //
+    // 所以加一道**首字闸门**:ttfbTimeoutMs 内一个字都没到就直接收手,把最坏等待
+    // 从 timeoutMs 砍到 ttfbTimeoutMs。注意它是总闸门的**子闸**,不是第二段独立预算:
+    // 首字到了只是撤掉这道闸,生成仍然受 timeoutMs 这个总上限约束,最坏总时长
+    // 一分钟都不多 —— 用「首字慢就压缩生成时间」换「确定性的等待上限」,这是有意的。
     let timedOut = false;
-    const timer = setTimeout(() => {
+    let phase = 'ttfb';
+    let firstTokenAt = 0;
+    // ttfb 预算不超过总预算:测试用极小的 timeoutMs 时仍然按老语义在 total 内收手。
+    const ttfbWanted = opts.ttfbTimeoutMs && opts.ttfbTimeoutMs > 0 ? opts.ttfbTimeoutMs : 4_000;
+    const ttfbBudget = Math.min(Math.max(200, ttfbWanted), opts.timeoutMs);
+    // 总闸门:语义与改造前完全一致(超出 timeoutMs 就掐)。
+    const totalTimer = setTimeout(() => {
         timedOut = true;
+        phase = firstTokenAt > 0 ? 'gen' : 'ttfb';
         ac.abort();
     }, opts.timeoutMs);
+    // 首字闸门:更早收手,专门治「还没开口」。
+    const ttfbTimer = setTimeout(() => {
+        if (firstTokenAt > 0)
+            return;
+        timedOut = true;
+        phase = 'ttfb';
+        ac.abort();
+    }, ttfbBudget);
+    const onFirstToken = () => {
+        firstTokenAt = Date.now();
+        clearTimeout(ttfbTimer);
+    };
     const sink = { text: '' };
     // 截断要「引流」而不是「损失」:告诉调用方后面还有,以及去哪看全文。
     // 硬 slice 会让模型以为记忆本身就这么短,反而更容易编造缺失的细节。
@@ -126,11 +170,21 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
             : { text, sourceIds: memories.map((m) => m.id), truncated };
     };
     try {
-        await streamText(ctx, route, buildRebuildSystem(opts.maxOutputChars), user, opts, ac.signal, sink);
+        const streamed = await streamText(ctx, route, buildRebuildSystem(opts.maxOutputChars), user, opts, ac.signal, sink, onFirstToken);
         const raw = sink.text.trim();
+        // 计时随成功/失败一起回传:短预算下的失败到底是「还没开口」还是「写不完」,
+        // 只能靠 ttftMs 与 genMs 的比值回答(见 RebuildDiagnostics.ttftMs 注释)。
+        if (diag) {
+            diag.ttftMs = streamed.ttftMs;
+            diag.genMs = streamed.genMs;
+            diag.chars = raw.length;
+        }
         if (!raw) {
-            if (diag)
+            if (diag) {
                 diag.reason = timedOut ? 'timeout' : 'empty';
+                if (timedOut)
+                    diag.timedOutPhase = phase;
+            }
             return undefined;
         }
         // 被掐断 ≠ 必然抛异常:实测宿主在 abort 后可能把流「正常结束」,
@@ -138,6 +192,8 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         // (2026-12-01 首轮:44 字断在「我提了两个新」,日志里 truncated/partial 全是空)。
         // 所以「有没有说完」必须自己判,不能只靠异常。
         if (timedOut) {
+            if (diag)
+                diag.timedOutPhase = phase;
             if (raw.length < PARTIAL_MIN_CHARS) {
                 if (diag)
                     diag.reason = 'timeout';
@@ -153,17 +209,30 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
         // 线上 44 次阻塞重建里有 11 次(25%)落在 8 秒档 —— 那时候往往已经写了几百字,
         // 直接丢掉换成「本轮无记忆」是最差的选择:代价已经付了,收益却全扔。
         const partial = sink.text.trim();
+        // 异常路径拿不到 streamText 的返回值,但字数还在 sink 里:有它才能判断
+        // 「这次抢救回多少」,否则日志里只剩「超时」两个字。
+        if (diag) {
+            diag.chars = partial.length;
+            // 必须先记阶段再抢救返回:抢救分支自己 return 了,漏在这里等于
+            // 「超时了但日志说不出卡在哪一段」—— 而那正是要调 ttfbTimeoutMs 还是 timeoutMs 的唯一依据。
+            if (timedOut)
+                diag.timedOutPhase = phase;
+        }
         if (timedOut && partial.length >= PARTIAL_MIN_CHARS) {
             logger.info(`[recall-rebuild] 重建超时,保留已生成的 ${partial.length} 字`);
             return buildResult(partial, true);
         }
-        if (diag)
+        if (diag) {
             diag.reason = timedOut ? 'timeout' : 'error';
+            if (timedOut)
+                diag.timedOutPhase = phase;
+        }
         logger.warn(`[recall-rebuild] 重建调用失败(跳过本轮): ${err instanceof Error ? err.message : String(err)}`);
         return undefined;
     }
     finally {
-        clearTimeout(timer);
+        clearTimeout(totalTimer);
+        clearTimeout(ttfbTimer);
         signal?.removeEventListener('abort', onAbort);
     }
 }

@@ -38,6 +38,21 @@ export interface RebuildLogEntry {
   truncated?: boolean;
   /** 是否为超时抢救出的半截结果:内容真实但没写完(与 truncated 是两件事)。 */
   partial?: boolean;
+  /**
+   * 首字耗时(ms)与首字之后的生成耗时(ms)。两者相加才是整次重建的真实成本。
+   *
+   * 为什么要单独记:线上「8 秒超时」的轮次里,有的产出 700 字(写不完),
+   * 有的只产出 97 字却耗掉 4186ms(根本还没开口)。前者要调小 maxOutputChars,
+   * 后者要查模型排队/路由 —— 没有这两个数,日志里只剩一个总耗时,分不出来。
+   */
+  ttftMs?: number;
+  genMs?: number;
+  /**
+   * 超时落在哪一段:'ttfb' = 首字迟迟不来(该调 rebuild.ttfbTimeoutMs),
+   * 'gen' = 开口了但没写完(该调 timeoutMs 或 maxOutputChars)。
+   * 只记「超时」等于没说 —— 这两段的修法完全相反。
+   */
+  timedOutPhase?: 'ttfb' | 'gen';
   error?: string;        // 重建失败/跳过原因
 }
 
@@ -189,6 +204,8 @@ export class RebuildLogger {
     partial?: boolean;
     error?: string;
     fragments?: string[];
+    /** 重建计时诊断(ttftMs/genMs/chars),只有当轮真的走了阻塞重建时才有。 */
+    diag?: { ttftMs?: number; genMs?: number; chars?: number; timedOutPhase?: 'ttfb' | 'gen' };
   }): void {
     this.roundNo += 1;
     this.stats.rounds += 1;
@@ -221,6 +238,9 @@ export class RebuildLogger {
       ...(partial.rebuiltFrom ? { rebuiltFrom: partial.rebuiltFrom } : {}),
       ...(partial.truncated ? { truncated: true } : {}),
       ...(partial.partial ? { partial: true } : {}),
+      ...(partial.diag?.ttftMs !== undefined ? { ttftMs: partial.diag.ttftMs } : {}),
+      ...(partial.diag?.genMs !== undefined ? { genMs: partial.diag.genMs } : {}),
+      ...(partial.diag?.timedOutPhase ? { timedOutPhase: partial.diag.timedOutPhase } : {}),
       ...(partial.error ? { error: truncate(partial.error, 300) } : {}),
     };
     try {

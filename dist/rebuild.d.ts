@@ -31,6 +31,26 @@ export interface ModelRoute {
 export type RebuildFailureReason = 'noroute' | 'empty' | 'timeout' | 'error';
 export interface RebuildDiagnostics {
     reason?: RebuildFailureReason;
+    /**
+     * 首字耗时(ms):从发起请求到收到第一个 text-delta。
+     *
+     * 为什么要单独量它:线上 16 轮阻塞重建里,4 次完整成功耗时 4323/5005ms、产出
+     * 558~725 字;而失败的几次里有一次只产出 44 字却花了 4194ms —— 44 字按实测
+     * 生成速率(≈110~170 字/秒)只要 0.3 秒,剩下的 3.9 秒全是「首字之前」。
+     * 也就是说短预算失败的主因不是「写不完」,而是「还没开口」;只把 maxOutputChars
+     * 调小、或只把 timeoutMs 调大,都在治错的那一半。没有这个数就只能盲调。
+     */
+    ttftMs?: number;
+    /** 生成耗时(ms):首字之后到流结束。与 ttftMs 相加才是整次重建的真实成本。 */
+    genMs?: number;
+    /** 实际产出的正文字数(抢救出的半截也算),用来算真实生成速率。 */
+    chars?: number;
+    /**
+     * 超时发生在哪一段:'ttfb' = 还没开口就超了(要调 ttfbTimeoutMs),
+     * 'gen' = 开口了但没写完(要调 timeoutMs 或 maxOutputChars)。
+     * 只报「超时」等于没说 —— 这两段的修法完全相反。
+     */
+    timedOutPhase?: 'ttfb' | 'gen';
 }
 /**
  * 按配置生成重建提示词。

@@ -58,6 +58,12 @@ check('Config 预取兜底默认不阻塞(raw)', cfg.rebuild.prefetchFallbackMod
 check('Config 预取兜底可选等待/跳过',
   plugin.Config({ rebuild: { prefetchFallbackMode: 'wait' } }).rebuild.prefetchFallbackMode === 'wait'
   && plugin.Config({ rebuild: { prefetchFallbackMode: 'skip' } }).rebuild.prefetchFallbackMode === 'skip');
+// 首字预算独立于总超时:实测失败的两次(4194ms 只出 97 字、4186ms 只出 86 字)
+// 全卡在首字之前,拆分之后两段各有各的旋钮。
+check('Config 首字预算默认 4s', cfg.rebuild.ttfbTimeoutMs === 4000, String(cfg.rebuild.ttfbTimeoutMs));
+check('Config 首字预算小于总超时', cfg.rebuild.ttfbTimeoutMs < cfg.rebuild.timeoutMs,
+  `${cfg.rebuild.ttfbTimeoutMs} < ${cfg.rebuild.timeoutMs}`);
+check('Config 首字预算可配置', plugin.Config({ rebuild: { ttfbTimeoutMs: 1500 } }).rebuild.ttfbTimeoutMs === 1500);
 // 阻塞补做的时间预算独立于 timeoutMs:8s 是「别把自己掐断」,3.5s 才是「用户愿意等多久」
 check('Config 阻塞补做有独立时间预算', cfg.rebuild.prefetchFallbackTimeoutMs === 3500 && cfg.rebuild.prefetchFallbackTimeoutMs < cfg.rebuild.timeoutMs, String(cfg.rebuild.prefetchFallbackTimeoutMs));
 // A:巩固条目必须过相关性门槛才参与竞争,0 会退回「全量注入」的旧行为
@@ -405,7 +411,9 @@ const {
   tokenize, similarity, clusterize, isDormant, parseConsolidationOutput, ConsolidatedStore,
   topicPrefix, sharedPrefix, mergePrefixClusters, pickSemanticLinks,
   confidenceStats, SATURATION_CEILING, SATURATION_MAX_RATIO,
+  dormancyWindowDays, forgetSleepBudget, calcConfidence, evidenceSupport, keepScore,
 } = await import(`${distUrl}consolidated.js`);
+const { runForgetScan } = await import(`${distUrl}consolidate.js`);
 check('cons:tokenize 产出 2-gram 集合', tokenize('用户喜欢喝冰美式咖啡').length >= 2);
 check('cons:相似度同主题高、异主题低',
   similarity('用户喜欢喝冰美式咖啡', '用户爱喝冰美式咖啡,常去星巴克') >
@@ -435,8 +443,18 @@ const dormantSample = {
 };
 check('cons:低置信+长期未命中 → dormant',
   isDormant(dormantSample, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === true);
-check('cons:高置信不遗忘',
+// 0.1.33:置信度不再是闸门(0.8 一律免死),而是窗口拐点 —— 高出阈值越多,
+// 沉默期越长。0.8 对应 30*(1+0.4*4)=78 天,样例只沉默 40 天,所以仍然醒着。
+check('cons:高置信把休眠窗口拉长(不是豁免)',
+  dormancyWindowDays({ confidence: 0.8 }, { confidenceThreshold: 0.4, dormantDays: 30 }) === 78);
+check('cons:高置信 40 天没提起也不会睡',
   isDormant({ ...dormantSample, confidence: 0.8 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
+check('cons:同一个高置信条目沉默 80 天就会睡',
+  isDormant(
+    { ...dormantSample, confidence: 0.8, createdAt: nowMs - 80 * 86400000, updatedAt: nowMs - 80 * 86400000 },
+    nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === true);
+check('cons:窗口至少等于 dormantDays(低置信不缩短)',
+  dormancyWindowDays({ confidence: 0 }, { confidenceThreshold: 0.4, dormantDays: 30 }) === 30);
 // 状态只是「上次扫描的结论」,不能反过来锁死判定:否则 dormant 永远算 dormant
 check('cons:status 不参与遗忘判定(休眠可逆)',
   isDormant({ ...dormantSample, status: 'dormant', confidence: 0.8 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
@@ -447,8 +465,9 @@ check('dormant:低置信但用过 3 次以上不再休眠',
   isDormant({ ...dormantSample, touchCount: 3 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
 check('dormant:低置信且只用过 2 次仍会休眠',
   isDormant({ ...dormantSample, touchCount: 2 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === true);
-check('dormant:高置信永不休眠(与 touchCount 无关)',
-  isDormant({ ...dormantSample, confidence: 0.9, touchCount: 0 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
+check('dormant:置信度越高窗口越长(0.9 → 90 天)',
+  dormancyWindowDays({ confidence: 0.9 }, { confidenceThreshold: 0.4, dormantDays: 30 }) === 90
+  && isDormant({ ...dormantSample, confidence: 0.9, touchCount: 0 }, nowMs, { confidenceThreshold: 0.4, dormantDays: 30 }) === false);
 const csDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-cs-'));
 const cs = new ConsolidatedStore(csDir, logger);
 cs.load();
@@ -500,6 +519,77 @@ check('cons:edit 让休眠条目复活', revised?.status === 'active');
 check('cons:edit 不存在的 id 返回 undefined',
   cs.revise('nope', 'x', { confidenceThreshold: 0.4, dormantDays: 30 }) === undefined);
 check('cons:触发判定(pending 不足不触发)', cs.shouldRun({ minFragments: 20, minIntervalMs: 0 }, nowMs) === false);
+// 「够多」之外再给一条「够久」:0.1.32 实测 pending 长期停在 27~31 条(门槛 40),
+// 于是一轮巩固都不跑,队列里最老的碎片躺了好几天 —— 巩固与遗忘一起停摆。
+const ageStore = new ConsolidatedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-age-')), logger);
+ageStore.load();
+ageStore.addPending([{ id: 'old1', content: '很久以前的一条观察', userKey: null }], 10);
+// addPending 用真实 Date.now() 打时间戳,所以推进时钟而不是伪造 ts。
+const ageNow = Date.now();
+check('cons:碎片不够数时默认不触发', ageStore.shouldRun({ minFragments: 40, minIntervalMs: 0 }, ageNow) === false);
+check('cons:碎片放久了不再死等数量',
+  ageStore.shouldRun({ minFragments: 40, minIntervalMs: 0, pendingMaxAgeMs: 1000 }, ageNow + 5000) === true);
+check('cons:还不到时长的仍不触发',
+  ageStore.shouldRun({ minFragments: 40, minIntervalMs: 0, pendingMaxAgeMs: 86400000 }, ageNow) === false);
+// 上次巩固刚跑过:即便碎片放久了,也要等够 minIntervalMs,不能连轴转。
+const ageStore2 = new ConsolidatedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-age3-')), logger);
+ageStore2.load();
+ageStore2.addPending([{ id: 'old2', content: '很久以前的一条观察', userKey: null }], 10);
+ageStore2.markRun(ageNow);
+check('cons:间隔没到时不触发(放久了也要等间隔)',
+  ageStore2.shouldRun({ minFragments: 40, minIntervalMs: 86400000, pendingMaxAgeMs: 1000 }, ageNow + 5000) === false);
+check('cons:间隔到了才放行',
+  ageStore2.shouldRun({ minFragments: 40, minIntervalMs: 86400000, pendingMaxAgeMs: 1000 }, ageNow + 86400001) === true);
+check('cons:数量达标时按数量触发',
+  ageStore.shouldRun({ minFragments: 1, minIntervalMs: 0 }, ageNow) === true);
+check('cons:空队列永不触发',
+  new ConsolidatedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-age2-')), logger)
+    .shouldRun({ minFragments: 1, minIntervalMs: 0, pendingMaxAgeMs: 1 }, nowMs) === false);
+// 单轮遗忘预算:0.1.32 里 84% 的条目会在同一周集体到期,一次扫描全睡过去,
+// 候选池直接塌掉。这里锁住「一次只睡一批」这个上限本身。
+check('forget:预算按活跃条数 10% 算', forgetSleepBudget(200) === 20);
+check('forget:小库至少睡 4 条(否则永远睡不完)', forgetSleepBudget(10) === 4 && forgetSleepBudget(0) === 4);
+check('forget:负数安全', forgetSleepBudget(-5) === 4);
+// 置信度不再只是碎片计数器的换皮:同样的碎片数,抽象守住原文的更高分。
+check('conf:1 条碎片基准 0.35', calcConfidence(1) === 0.35);
+check('conf:2 条碎片 0.45', calcConfidence(2) === 0.45);
+check('conf:封顶 0.9(不带支撑度)', calcConfidence(20) === 0.9);
+check('conf:证据支撑度高时上调', calcConfidence(1, 0.9) > calcConfidence(1, 0.3));
+check('conf:支撑度极低只给基准分', calcConfidence(1, 0) === calcConfidence(1));
+check('conf:带支撑度后仍封顶 0.95', calcConfidence(20, 1) === 0.95);
+check('conf:支撑度 NaN 退回基准', calcConfidence(1, NaN) === calcConfidence(1));
+check('conf:支撑度空证据返回 0', evidenceSupport([], '用户喜欢冰美式') === 0);
+check('conf:支撑度是平均值不是最大值',
+  evidenceSupport(['用户喜欢冰美式', '今天天气不错'], '用户喜欢冰美式')
+  < evidenceSupport(['用户喜欢冰美式'], '用户喜欢冰美式'));
+
+// 遗忘扫描:把「84% 同一天集体睡着」的悬崖摊成缓坡。用 40 条同龄老条目测,
+// 预算 10% = 4 条,一次只睡 4 条,剩下的留到下次。
+const scanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-scan-'));
+const scanStore = new ConsolidatedStore(scanDir, logger);
+scanStore.load();
+const scanOpts = { confidenceThreshold: 0.4, dormantDays: 30 };
+const oldAt = nowMs - 60 * 86400000;
+for (let i = 0; i < 40; i += 1) {
+  scanStore.upsert({
+    id: `s_${i}`, userKey: null, type: 'stable-fact', content: `第 ${i} 条老事实`,
+    sourceIds: ['r1'], confidence: 0.35, status: 'active',
+    createdAt: oldAt, updatedAt: oldAt, touchCount: 0,
+  });
+}
+const scan1 = runForgetScan(scanStore, scanOpts, logger, nowMs);
+check('forget:一次扫描只睡预算内的条数', scan1.decayed === forgetSleepBudget(40), String(scan1.decayed));
+check('forget:其余条目仍然醒着(留到下次)',
+  scanStore.list().filter((m) => m.status === 'active').length === 40 - scan1.decayed);
+const scan2 = runForgetScan(scanStore, scanOpts, logger, nowMs);
+check('forget:下一轮继续睡下一批', scan2.decayed === forgetSleepBudget(40 - scan1.decayed) || scan2.decayed > 0);
+// 唤醒方向不限流:又被提起的条目该一次全醒,不能被预算压回去。
+for (const m of scanStore.list()) if (m.status === 'dormant') m.lastRecalledAt = nowMs;
+const scan3 = runForgetScan(scanStore, scanOpts, logger, nowMs);
+check('forget:唤醒不受预算限制', scan3.revived > forgetSleepBudget(40), String(scan3.revived));
+check('forget:刚被提起的条目重新 active',
+  scanStore.list().every((m) => m.lastRecalledAt === nowMs ? m.status === 'active' : true));
+fs.rmSync(scanDir, { recursive: true, force: true });
 
 // 置信度分布自检:生产库曾经 74% 顶在 0.95,而没有任何指标会因此报警。
 // 这几条锁住「顶格比例可测量 + 超过 30% 会被告警」这件事本身。
@@ -1711,6 +1801,40 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
     { ...opts, timeoutMs: 5000 }, undefined, quiet, diagNormal);
   check('rebuild:正常写完不标记 partial', normalDone?.partial === undefined && normalDone?.truncated === false,
     JSON.stringify({ partial: normalDone?.partial ?? null, truncated: normalDone?.truncated ?? null }));
+
+  // 首字子闸:ttfbTimeoutMs 早于总超时收手,专治「还没开口」。
+  // 依据是线上 25 轮带计时的日志 —— 掐断的两次只出 86/97 字却花了 4.2 秒,
+  // 而按实测 130~170 字/秒写完不到 1 秒,时间全花在「等开口」上。
+  const diagTtfb = {};
+  const ttfbRes = await rebuildMemory(mkCtx(['嗯'], 800), mems, '咖啡',
+    { ...opts, timeoutMs: 5000, ttfbTimeoutMs: 300 }, undefined, quiet, diagTtfb);
+  check('rebuild:首字迟迟不来时提前收手(不等满总超时)',
+    ttfbRes === undefined && diagTtfb.reason === 'timeout' && diagTtfb.timedOutPhase === 'ttfb',
+    JSON.stringify({ reason: diagTtfb.reason ?? null, phase: diagTtfb.timedOutPhase ?? null }));
+
+  const manyChunks = Array.from({ length: 12 }, () => longChunk);
+  const diagGen = {};
+  const genRes = await rebuildMemory(mkCtx(manyChunks, 60), mems, '咖啡',
+    { ...opts, ttfbTimeoutMs: 3000, timeoutMs: 400 }, undefined, quiet, diagGen);
+  check('rebuild:首字到了之后仍受总超时约束(diag 记 gen)', diagGen.timedOutPhase === 'gen',
+    JSON.stringify({ phase: diagGen.timedOutPhase ?? null, ttft: diagGen.ttftMs ?? null, gen: diagGen.genMs ?? null }));
+  check('rebuild:生成阶段超时也抢救已写的正文',
+    Boolean(genRes && genRes.partial === true && genRes.text.length > 60),
+    JSON.stringify({ partial: genRes?.partial ?? null, chars: genRes?.text?.length ?? null }));
+
+  const diagCap = {};
+  const capStart = Date.now();
+  await rebuildMemory(mkCtx(['嗯'], 900), mems, '咖啡',
+    { ...opts, timeoutMs: 400, ttfbTimeoutMs: 20000 }, undefined, quiet, diagCap);
+  check('rebuild:首字闸不会超过总超时', diagCap.timedOutPhase === 'ttfb' && Date.now() - capStart < 1500,
+    String(Date.now() - capStart));
+
+  const diagOk = {};
+  const okRes = await rebuildMemory(mkCtx([longChunk], 30), mems, '咖啡',
+    { ...opts, ttfbTimeoutMs: 3000, timeoutMs: 3000 }, undefined, quiet, diagOk);
+  check('rebuild:两道闸都没触发时不标记超时阶段',
+    okRes !== undefined && diagOk.timedOutPhase === undefined && typeof diagOk.ttftMs === 'number',
+    JSON.stringify({ phase: diagOk.timedOutPhase ?? null, ttft: diagOk.ttftMs ?? null }));
 
   // C:提示词里的篇幅要求必须跟着配置走,否则模型自己写 400 字就停,
   // maxOutputChars 调到 800 也永远用不上(截断逻辑长期空转)。

@@ -16,10 +16,13 @@ import {
   calcConfidence,
   clusterize,
   confidenceStats,
+  evidenceSupport,
   findDuplicatePairs,
   findSupersedePairs,
   findTwin,
+  forgetSleepBudget,
   isDormant,
+  keepScore,
   SATURATION_MAX_RATIO,
   mergePrefixClusters,
   parseConsolidationOutput,
@@ -105,6 +108,65 @@ export interface ConsolidationResult {
   evicted: number;
   /** 本轮收敛掉的存量近义重复数(标记 superseded,可 edit 翻案)。 */
   deduped: number;
+}
+
+/**
+ * 遗忘/唤醒扫描:决定这一轮谁睡着、谁醒来。
+ *
+ * 抽成独立函数(而不是留在 runConsolidation 里)是因为它有两个独立触发源:
+ * 巩固轮(有 pending 才会跑)和纯遗忘轮(没 pending 也要跑)。0.1.32 的悬崖正是
+ * 因为遗忘只挂在巩固轮上 —— 堆积不到 40 条碎片就不巩固,于是 84% 的记忆在
+ * 同一个窗口里一夜之间全睡着,而没有任何一轮中间过程把它们摊开。
+ *
+ * 三个设计点:
+ * 1. 入睡方向限流。一次只睡 forgetSleepBudget 条,按 keepScore 从低到高
+ *    (最该忘的先忘)。这样「遗忘」重新变成分布在多轮里的过程,而不是一个
+ *    时间点上的批量操作,评分高的条目天然最后才睡。
+ * 2. 唤醒方向不限流。醒过来是恢复,永远比睡着安全;限流反而会把「又被提起」
+ *    的证据压回去。
+ * 3. superseded 完全不参与。被取代的旧事实既不该睡(它已经是地下状态),
+ *    也不该醒(醒了就等于把刚纠正的错话重新说一遍)。
+ */
+export function runForgetScan(
+  consolidated: ConsolidatedStore,
+  opts: ConsolidateOptions,
+  logger: LoggerLike,
+  now: number,
+): { decayed: number; revived: number } {
+  const forgetOpts = { confidenceThreshold: opts.confidenceThreshold, dormantDays: opts.dormantDays };
+  const listSnapshot = consolidated.list();
+  const sleepCandidates: typeof listSnapshot = [];
+  let revived = 0;
+  for (const m of listSnapshot) {
+    if (m.status === 'superseded') continue;
+    const shouldSleep = isDormant(m, now, forgetOpts);
+    if (shouldSleep && m.status !== 'dormant') {
+      sleepCandidates.push(m);
+    } else if (!shouldSleep && m.status === 'dormant') {
+      m.status = 'active';
+      m.updatedAt = now;
+      revived += 1;
+    }
+  }
+  let decayed = 0;
+  if (sleepCandidates.length > 0) {
+    const activeCount = listSnapshot.filter((m) => m.status === 'active').length;
+    const budget = forgetSleepBudget(activeCount);
+    sleepCandidates.sort((a, b) => keepScore(a, now) - keepScore(b, now));
+    for (const m of sleepCandidates.slice(0, budget)) {
+      m.status = 'dormant';
+      m.updatedAt = now;
+      decayed += 1;
+    }
+    const deferred = sleepCandidates.length - decayed;
+    if (deferred > 0) {
+      logger.debug?.(
+        `[recall-rebuild] 遗忘限流:本轮到期 ${sleepCandidates.length} 条,按评分只睡了 ${decayed} 条,` +
+          ` 其余 ${deferred} 条留到下次(避免同一天批量入睡)`,
+      );
+    }
+  }
+  return { decayed, revived };
 }
 
 /**
@@ -209,7 +271,9 @@ export async function runConsolidation(
         type: p.type as ConsolidatedType,
         content: p.content,
         sourceIds,
-        confidence: calcConfidence(frags.length),
+        // 碎片数决定基准,证据支撑度决定加减:同样是 1 条碎片,原样复述比概括
+        // 到失焦的更可信。不加这一项,置信度就只是碎片计数器的换皮。
+        confidence: calcConfidence(frags.length, evidenceSupport(frags.map((f) => f.content), p.content)),
         status: 'active',
         createdAt: now,
         updatedAt: now,
@@ -280,22 +344,7 @@ export async function runConsolidation(
   // 遗忘/唤醒扫描(双向):低置信 + 长期未命中 → dormant;
   // 休眠但重新攒够证据(命中抬了 confidence、或用户 edit 过)→ active。
   // 单向扫描会让 dormant 变成不可逆的死亡状态,这里必须两边都算。
-  const forgetOpts = { confidenceThreshold: opts.confidenceThreshold, dormantDays: opts.dormantDays };
-  let decayed = 0;
-  let revived = 0;
-  for (const m of consolidated.list()) {
-    if (m.status === 'superseded') continue; // 已被取代:不参与遗忘/唤醒扫描
-    const shouldSleep = isDormant(m, now, forgetOpts);
-    if (shouldSleep && m.status !== 'dormant') {
-      m.status = 'dormant';
-      m.updatedAt = now;
-      decayed += 1;
-    } else if (!shouldSleep && m.status === 'dormant') {
-      m.status = 'active';
-      m.updatedAt = now;
-      revived += 1;
-    }
-  }
+  const { decayed, revived } = runForgetScan(consolidated, opts, logger, now);
   // 只清掉本轮真正处理过的碎片:原先无差别 clearPending 会把超出
   // maxFragmentsPerRun 的旧碎片一并丢掉(它们既没被巩固,也没机会重试)。
   consolidated.clearPending(items.map((p) => p.id));
