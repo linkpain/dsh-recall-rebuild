@@ -29,7 +29,7 @@ import { decayFactor } from './store.js';
 import type { LoggerLike, MemoryRecord, MemoryStore } from './store.js';
 import { extractUserKey, type NamespaceStore } from './namespace.js';
 import type { RebuildLogger } from './observability.js';
-import { decideInjection, type ConsolidatedStore } from './consolidated.js';
+import { decideInjection, similarity, type ConsolidatedStore } from './consolidated.js';
 
 /**
  * 联想扩散的生产参数(单一事实源:recall 注入与 verify 断言共用,避免两处漂移)。
@@ -205,6 +205,20 @@ interface PrefetchEntry {
 const prefetchCache = new Map<string, PrefetchEntry>();
 const prefetchInflight = new Set<string>();
 const prefetchPending = new Set<Promise<void>>();
+
+/**
+ * 预取未命中时的行为。
+ *
+ * 0.1.31 及以前这里是布尔 `prefetchFallback`(true=当轮阻塞补算 / false=空一轮)。
+ * 线上日志回放否掉了那个二选一的前提:给阻塞补算 3500ms 预算,LLM 重建
+ * **一次都没有完整成功**(96 轮里成功的 3 次耗时 4194/4323/5005ms),
+ * 8 轮补算里 6 轮最终降级成原文碎片 —— 等 3.9 秒的产出与不等完全一样。
+ * 于是默认改成 'raw'(0 等待 + 原文直出),同时保留 'wait'/'skip' 给愿意换的人。
+ */
+export function prefetchFallbackMode(cfg: RecallRebuildConfig): 'raw' | 'wait' | 'skip' {
+  const mode = cfg.rebuild.prefetchFallbackMode;
+  return mode === 'wait' || mode === 'skip' ? mode : 'raw';
+}
 
 /** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
 export function prefetchKey(memories: MemoryRecord[], userKey: string | null): string {
@@ -409,26 +423,96 @@ export function demoteRecentlyInjected(
   return stale.length === 0 ? memories : [...fresh, ...stale];
 }
 
+/** 降级正文里判「同一条被检索成两份」的相似度门槛(2-gram Jaccard)。 */
+export const RAW_DEDUPE_SIMILARITY = 0.75;
+/** 单一类型最多占用预算的比例,防止一整类条目把窗口塞满(实测「巩固记忆」会占满)。 */
+export const RAW_MAX_GROUP_SHARE = 0.6;
+
+/** 一行摘录:类型 + 场景标签 + 原文。 */
+function rawLineOf(m: MemoryRecord): string {
+  const scene = m.sceneName ? `(${m.sceneName})` : '';
+  return `- [${m.type || '记忆'}]${scene} ${m.content}`;
+}
+
+/** 在句读处截断,避免把一句话砍成半截(实测降级正文常以半个词收尾)。 */
+function clipAtSentence(text: string, budget: number): string {
+  if (text.length <= budget) return text;
+  const head = text.slice(0, budget);
+  const cut = Math.max(
+    head.lastIndexOf('。'),
+    head.lastIndexOf('，'),
+    head.lastIndexOf('、'),
+    head.lastIndexOf('；'),
+    head.lastIndexOf('!'),
+    head.lastIndexOf('?'),
+  );
+  // 句读太靠前(比如只剩十几个字)就不值得留,交给调用方整条丢掉
+  if (cut < Math.floor(budget * 0.6)) return '';
+  return head.slice(0, cut + 1);
+}
+
 /**
- * 把检索到的碎片原文拼成注入正文(rebuild.enabled=false 时的降级形态)。
+ * 把检索到的碎片原文拼成注入正文(重建被关掉 / 重建失败时的降级形态)。
  *
  * 关掉重建不该等于关掉插件:原文碎片虽然不如重建叙述连贯,但仍然是有用的记忆;
  * 直接丢掉它只会让「关重建」变成「记忆消失」—— 这正是旧实现的问题。
- * 每条前面带类型/场景标签,让模型知道这是摘录而不是用户原话。
+ *
+ * 但「把检索结果原样倒进去」也不算记忆。线上 79 轮里有 33% 的轮次走这条降级路径,
+ * 实测输出是这样:
+ *
+ *   - [stable-fact](巩固记忆) 卡片更新有两条链路:…
+ *   - [stable-fact](巩固记忆) 卡片更新分两条链路:…     ← 同一条的三个说法
+ *   - [stable-fact](巩固记忆) 卡片更新走两条独立链路:…
+ *   - [lingshu](contextual) 现在继续推进,应该解决哪个问题了…   ← 用户原话,不是记忆
+ *   - [mnemon](active) <一整篇文档标题+摘要>…
+ *
+ * 三个问题:①同一件事的多个说法各占一行,把预算吃光;②某一类条目(巩固/文档)能
+ * 独占整个窗口;③最后一行常被 `slice` 从中间砍断,读起来像乱码。
+ * 这版按「去重 → 分组配额 → 句读截断」处理,顺序是相关度(priority)降序。
  */
 export function buildRawInjectionText(memories: MemoryRecord[], maxChars: number): string {
+  if (memories.length === 0 || maxChars <= 0) return '';
+  const ordered = memories
+    .slice()
+    // 同分时新者优先;时间也相同必须返回 0,否则比较器对「相等元素」返回非 0 会让顺序随机
+    .sort((a, b) =>
+      b.priority - a.priority
+      || (a.timestampStr === b.timestampStr ? 0 : a.timestampStr < b.timestampStr ? 1 : -1));
+  // 去重:同一条记忆的不同说法只留当前相关度最高的那份,不重复占预算。
+  const unique: { m: MemoryRecord; line: string }[] = [];
+  for (const m of ordered) {
+    if (unique.some((u) => similarity(u.m.content, m.content) >= RAW_DEDUPE_SIMILARITY)) continue;
+    unique.push({ m, line: rawLineOf(m) });
+  }
+  // 两趟:第一趟按类型配额铺,第二趟把被配额挡下的按顺序补进剩余空间。
+  // 只做第一趟会在配额用尽后留下空白预算,只做第二趟等于没有配额。
+  const groupCap = Math.max(120, Math.floor(maxChars * RAW_MAX_GROUP_SHARE));
+  const used = new Map<string, number>();
+  const taken = new Set<number>();
   const lines: string[] = [];
   let total = 0;
-  for (const m of memories) {
-    const scene = m.sceneName ? `(${m.sceneName})` : '';
-    const line = `- [${m.type || '记忆'}]${scene} ${m.content}`;
-    if (total + line.length > maxChars) {
-      const remain = maxChars - total;
-      if (remain > 40) lines.push(line.slice(0, remain));
-      break;
-    }
-    lines.push(line);
-    total += line.length;
+  for (let i = 0; i < unique.length; i++) {
+    const { m, line } = unique[i]!;
+    const key = m.type || '记忆';
+    const room = maxChars - total;
+    if (room <= 40) break;
+    if ((used.get(key) ?? 0) + line.length + 1 > groupCap) continue;
+    const text = line.length + 1 <= room ? line : clipAtSentence(line, room);
+    if (!text) continue;
+    lines.push(text);
+    total += text.length + 1;
+    used.set(key, (used.get(key) ?? 0) + text.length + 1);
+    taken.add(i);
+  }
+  for (let i = 0; i < unique.length; i++) {
+    if (taken.has(i)) continue;
+    const { line } = unique[i]!;
+    const room = maxChars - total;
+    if (room <= 40) break;
+    const text = line.length + 1 <= room ? line : clipAtSentence(line, room);
+    if (!text) continue;
+    lines.push(text);
+    total += text.length + 1;
   }
   return lines.join('\n');
 }
@@ -694,13 +778,14 @@ export function registerRecallRebuild(
         // 三档取数,越往后代价越高:
         //   1) 精确命中预取 → 0 等待(记忆滞后一轮);
         //   2) 近似命中(同一批候选的重叠度 ≥30%)→ 同样 0 等待,同时为精确键排后台预取;
-        //   3) 都没有 → 按 prefetchFallback 决定「当轮阻塞重建一次(限 prefetchFallbackTimeoutMs)」
-        //      还是「空一轮」;重建失败/太短则退到 4)原文碎片注入。
+        //   3) 都没有 → 按 prefetchFallbackMode 决定:默认 'raw' 直接把原文碎片顶上去
+        //      (0 等待);'wait' 是当轮阻塞重建(限 prefetchFallbackTimeoutMs);
+        //      'skip' 是空一轮。重建失败/太短则退到 4)原文碎片注入。
         // 旧实现只有 1) 和「直接放弃」两档,于是一次 miss 就等于这一轮彻底没有记忆 ——
         // 线上实测注入率因此从 93% 掉到 15%。
         const cacheKey = prefetchKey(memories, userKey);
         let rebuilt: RebuildResult | undefined;
-        let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | 'fallback' | undefined;
+        let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | 'raw-prefetch' | 'fallback' | undefined;
         if (!cfg.rebuild.enabled) {
           // 重建被关掉 ≠ 插件静默:检索/巩固照旧,只把「生成式回忆」降级为「原文回忆」。
           const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
@@ -725,7 +810,7 @@ export function registerRecallRebuild(
               rebuiltFrom = 'prefetch';
               // 近似命中只是过渡:顺手为精确键排一次后台重建,下一轮就能落到第一档。
               schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
-            } else if (cfg.rebuild.prefetchFallback) {
+            } else if (prefetchFallbackMode(cfg) === 'wait') {
               // 兜底:当轮阻塞重建,但有**独立的时间预算**。
               // timeoutMs(默认 8s)是「一次重建最多花多久」,不设等于把最坏等待直接甩给
               // 用户(实测注入轮 p50 5.2s,每轮都这样)。这里用更短的预算换确定性:
@@ -746,12 +831,24 @@ export function registerRecallRebuild(
                 else rememberPrefetch(cacheKey, rebuilt);
               }
             } else {
+              // 默认档:0 等待,先用检索到的原文碎片顶上,同时后台为下一轮预取。
+              // 为什么不「等 3.5 秒换一段更好的重建」:96 轮日志回放显示,
+              // 3500ms 预算内 LLM 一次都没完整成功(成功的 3 次耗时 4194/4323/5005ms),
+              // 8 轮里 6 轮最终降级成原文 —— 等 3.9 秒的产出和不等完全一样。
+              // 原文碎片的形态在 buildRawInjectionText 里处理(去重/分组/句读截断)。
               schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
-              if (obsLog) {
-                const why = failReason ? `;上轮预取失败原因=${failReason}` : '';
-                obsLog.log({ ...logBase(), error: `预取未命中,本轮跳过注入(已排入后台)${why}` });
+              if (prefetchFallbackMode(cfg) === 'skip') {
+                if (obsLog) {
+                  const why = failReason ? `;上轮预取失败原因=${failReason}` : '';
+                  obsLog.log({ ...logBase(), error: `预取未命中,本轮跳过注入(已排入后台)${why}` });
+                }
+                return decision;
               }
-              return decision;
+              const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
+              if (rawText) {
+                rebuilt = { text: rawText, sourceIds: memories.map((m) => m.id) };
+                rebuiltFrom = 'raw-prefetch';
+              }
             }
           }
         } else {

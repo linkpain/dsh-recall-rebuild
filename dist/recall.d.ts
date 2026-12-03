@@ -79,6 +79,16 @@ export declare function sanitizeQueryText(raw: string): string;
  * 过滤后剩不下 4 个字符,就当作这一轮没什么可检索的,直接不注入。
  */
 export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: RecallRebuildConfig): string;
+/**
+ * 预取未命中时的行为。
+ *
+ * 0.1.31 及以前这里是布尔 `prefetchFallback`(true=当轮阻塞补算 / false=空一轮)。
+ * 线上日志回放否掉了那个二选一的前提:给阻塞补算 3500ms 预算,LLM 重建
+ * **一次都没有完整成功**(96 轮里成功的 3 次耗时 4194/4323/5005ms),
+ * 8 轮补算里 6 轮最终降级成原文碎片 —— 等 3.9 秒的产出与不等完全一样。
+ * 于是默认改成 'raw'(0 等待 + 原文直出),同时保留 'wait'/'skip' 给愿意换的人。
+ */
+export declare function prefetchFallbackMode(cfg: RecallRebuildConfig): 'raw' | 'wait' | 'skip';
 /** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
 export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null): string;
 /**
@@ -110,12 +120,28 @@ export declare function rememberInjected(agentKey: string, ids: string[], now: n
  * 不删除:若本轮只有这些候选,仍然要注入,只是不再抢占头部位置。
  */
 export declare function demoteRecentlyInjected(memories: MemoryRecord[], agentKey: string, now: number): MemoryRecord[];
+/** 降级正文里判「同一条被检索成两份」的相似度门槛(2-gram Jaccard)。 */
+export declare const RAW_DEDUPE_SIMILARITY = 0.75;
+/** 单一类型最多占用预算的比例,防止一整类条目把窗口塞满(实测「巩固记忆」会占满)。 */
+export declare const RAW_MAX_GROUP_SHARE = 0.6;
 /**
- * 把检索到的碎片原文拼成注入正文(rebuild.enabled=false 时的降级形态)。
+ * 把检索到的碎片原文拼成注入正文(重建被关掉 / 重建失败时的降级形态)。
  *
  * 关掉重建不该等于关掉插件:原文碎片虽然不如重建叙述连贯,但仍然是有用的记忆;
  * 直接丢掉它只会让「关重建」变成「记忆消失」—— 这正是旧实现的问题。
- * 每条前面带类型/场景标签,让模型知道这是摘录而不是用户原话。
+ *
+ * 但「把检索结果原样倒进去」也不算记忆。线上 79 轮里有 33% 的轮次走这条降级路径,
+ * 实测输出是这样:
+ *
+ *   - [stable-fact](巩固记忆) 卡片更新有两条链路:…
+ *   - [stable-fact](巩固记忆) 卡片更新分两条链路:…     ← 同一条的三个说法
+ *   - [stable-fact](巩固记忆) 卡片更新走两条独立链路:…
+ *   - [lingshu](contextual) 现在继续推进,应该解决哪个问题了…   ← 用户原话,不是记忆
+ *   - [mnemon](active) <一整篇文档标题+摘要>…
+ *
+ * 三个问题:①同一件事的多个说法各占一行,把预算吃光;②某一类条目(巩固/文档)能
+ * 独占整个窗口;③最后一行常被 `slice` 从中间砍断,读起来像乱码。
+ * 这版按「去重 → 分组配额 → 句读截断」处理,顺序是相关度(priority)降序。
  */
 export declare function buildRawInjectionText(memories: MemoryRecord[], maxChars: number): string;
 export declare function registerRecallRebuild(ctx: Context, store: MemoryStore, cfg: RecallRebuildConfig, logger: LoggerLike, namespaces?: NamespaceStore, obsLog?: RebuildLogger, consolidated?: ConsolidatedStore): void;

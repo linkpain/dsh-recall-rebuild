@@ -98,6 +98,17 @@ export interface SupersedeJudgement {
     sameTemplate: boolean;
     /** 差异是否只是「同一句话的省略/补充」(用于识别重复观察)。 */
     sameFact: boolean;
+    /**
+     * 差异是否只是「换了个说法」—— 与 sameFact 同源,但**不去掉** sameTemplate 的情形。
+     *
+     * 为什么需要第三个字段:sameFact 与 sameTemplate 是互斥的(见下方 sameFact 的注释),
+     * 这个互斥让「只差一个虚词」的句子两边都不认 —— findTwin 要 `sameFact && !sameTemplate`,
+     * findSupersedePairs 要 `sameTemplate && !sameFact`。存量去重不该受这个互斥约束:
+     * 它没有「新证据」可依,只问「这两条是不是同一件事的两种写法」,而「分两条链路」与
+     * 「有两条链路」正是同一件事的两种写法。实测三组并存的 HEAD 里,正是这一对被判成
+     * sameTemplate=true / sameFact=false 而永远收敛不掉。
+     */
+    formVariant: boolean;
 }
 /**
  * 判断新旧两句话的差异「长什么样」,而不只是「差多少」。

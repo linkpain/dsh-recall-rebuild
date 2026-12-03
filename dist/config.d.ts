@@ -40,10 +40,12 @@ export interface RebuildOptions {
      */
     prefetch: boolean;
     /**
-     * 预取未命中(精确键与近似键都没有)时是否降级为当轮阻塞式重建。
-     * true = 宁可等一次也不让这一轮没有记忆;false = 坚持 0 等待,空轮等下一轮预取。
+     * 预取未命中(精确键与近似键都没有)时怎么办。
+     * 'raw'  = 0 等待,直接用本轮检索到的原文碎片注入,同时后台为下一轮预取(默认);
+     * 'wait' = 当轮阻塞重建,最多等 prefetchFallbackTimeoutMs;
+     * 'skip' = 不注入,只排后台预取。
      */
-    prefetchFallback: boolean;
+    prefetchFallbackMode: 'raw' | 'wait' | 'skip';
     /**
      * 阻塞补做时最多等多久(ms),独立于 timeoutMs。
      *
@@ -290,7 +292,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
-        prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
@@ -302,7 +304,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
-        prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
@@ -400,7 +402,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
     sea: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxNodes: Schema<number, number, "defined">;
-        source: Schema<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
         view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
         depth: Schema<number, number, "defined">;
@@ -410,7 +412,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxNodes: Schema<number, number, "defined">;
-        source: Schema<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
         view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
         depth: Schema<number, number, "defined">;
@@ -433,7 +435,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
-        prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
@@ -445,7 +447,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxTokens: Schema<number, number, "defined">;
         timeoutMs: Schema<number, number, "defined">;
         prefetch: Schema<boolean, boolean, "defined">;
-        prefetchFallback: Schema<boolean, boolean, "defined">;
+        prefetchFallbackMode: Schema<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: Schema<number, number, "defined">;
     }>>, "defined">;
     inject: Schema<Schemastery.ObjectS<NoInfer<{
@@ -543,7 +545,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
     sea: Schema<Schemastery.ObjectS<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxNodes: Schema<number, number, "defined">;
-        source: Schema<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
         view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
         depth: Schema<number, number, "defined">;
@@ -553,7 +555,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: Schema<boolean, boolean, "defined">;
         maxNodes: Schema<number, number, "defined">;
-        source: Schema<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
         view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
         depth: Schema<number, number, "defined">;

@@ -217,9 +217,20 @@ export interface SupersedeJudgement {
   sameTemplate: boolean;
   /** 差异是否只是「同一句话的省略/补充」(用于识别重复观察)。 */
   sameFact: boolean;
+  /**
+   * 差异是否只是「换了个说法」—— 与 sameFact 同源,但**不去掉** sameTemplate 的情形。
+   *
+   * 为什么需要第三个字段:sameFact 与 sameTemplate 是互斥的(见下方 sameFact 的注释),
+   * 这个互斥让「只差一个虚词」的句子两边都不认 —— findTwin 要 `sameFact && !sameTemplate`,
+   * findSupersedePairs 要 `sameTemplate && !sameFact`。存量去重不该受这个互斥约束:
+   * 它没有「新证据」可依,只问「这两条是不是同一件事的两种写法」,而「分两条链路」与
+   * 「有两条链路」正是同一件事的两种写法。实测三组并存的 HEAD 里,正是这一对被判成
+   * sameTemplate=true / sameFact=false 而永远收敛不掉。
+   */
+  formVariant: boolean;
 }
 
-const EMPTY_JUDGEMENT: SupersedeJudgement = { score: 0, sameTemplate: false, sameFact: false };
+const EMPTY_JUDGEMENT: SupersedeJudgement = { score: 0, sameTemplate: false, sameFact: false, formVariant: false };
 
 /**
  * 判断新旧两句话的差异「长什么样」,而不只是「差多少」。
@@ -238,7 +249,7 @@ export function judgeSupersede(oldText: string, freshText: string, threshold: nu
   const y = (freshText ?? '').trim().toLowerCase();
   if (!x || !y) return EMPTY_JUDGEMENT;
   const score = supersedeScore(x, y);
-  if (score < threshold) return { score, sameTemplate: false, sameFact: false };
+  if (score < threshold) return { score, sameTemplate: false, sameFact: false, formVariant: false };
 
   const pairs = lcsMatch(x, y);
   const gaps: { removed: string; added: string }[] = [];
@@ -325,9 +336,12 @@ export function judgeSupersede(oldText: string, freshText: string, threshold: nu
     movedChars <= 24 &&
     !movedText.trimStart().startsWith('的');
 
+  // 「换了说法」不看 sameTemplate 互斥:纯虚词互换(分→有)两句既是「换了说法」,
+  // 又长得像「换了个值」,存量去重靠 containment ≥0.85 与 formOnly 两道闸兜底即可。
+  const formVariant = contained || relaxed;
   const sameFact = contained || (relaxed && !sameTemplate);
 
-  return { score, sameTemplate, sameFact };
+  return { score, sameTemplate, sameFact, formVariant };
 }
 
 /**
@@ -452,8 +466,11 @@ export function findDuplicatePairs(
       if (other.id === keep.id || claimed.has(other.id)) continue;
       if (other.type !== keep.type || (other.userKey ?? null) !== (keep.userKey ?? null)) continue;
       if (containment(keep.content, other.content) < minContainment) continue;
+      // 用 formVariant 而不是 sameFact:sameFact 与 sameTemplate 互斥,「分两条链路」↔
+      // 「有两条链路」这种纯虚词互换会被判成 sameTemplate=true / sameFact=false,
+      // 于是 findTwin 与 findSupersedePairs 双双跳过它,存量里就永远留着两个说法。
       const j = judgeSupersede(keep.content, other.content, 0.6);
-      if (!j.sameFact) continue;
+      if (!j.formVariant) continue;
       claimed.add(other.id);
       pairs.push([keep.id, other.id]);
     }

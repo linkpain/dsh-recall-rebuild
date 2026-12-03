@@ -18,7 +18,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
-        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
@@ -30,7 +30,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
-        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
@@ -128,7 +128,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
     sea: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        source: import("@deepseek-ai/schemastery").default<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -138,7 +138,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        source: import("@deepseek-ai/schemastery").default<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -161,7 +161,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
-        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
@@ -173,7 +173,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxTokens: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         timeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         prefetch: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
-        prefetchFallback: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        prefetchFallbackMode: import("@deepseek-ai/schemastery").default<"raw" | "wait" | "skip", "raw" | "wait" | "skip", "defined">;
         prefetchFallbackTimeoutMs: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, "defined">;
     inject: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
@@ -271,7 +271,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
     sea: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        source: import("@deepseek-ai/schemastery").default<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -281,7 +281,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
     }>>, Schemastery.ObjectT<NoInfer<{
         enabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        source: import("@deepseek-ai/schemastery").default<"consolidated" | "raw", "consolidated" | "raw", "defined">;
+        source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;

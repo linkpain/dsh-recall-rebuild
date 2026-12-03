@@ -156,9 +156,9 @@ flowchart LR
 | `temperature` | `0.7` | 重建调用温度 |
 | `maxTokens` | `1024` | 重建调用输出 token 上限 |
 | `timeoutMs` | `8000` | 重建总超时。实测 72 轮阻塞式重建 p50 **6.4s**、p10 4.9s —— 旧的 2800 会让 41/41 次重建**全部**超时,等于注入恒为 0。8s 是「覆盖到 p90 但仍在可接受等待内」的折中 |
-| `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。命中时零等待;未命中时按 `prefetchFallback` 决定是否当轮补做 |
-| `prefetchFallback` | `true` | 预取未命中时是否**当轮阻塞补做一次重建**。`true` = 宁可这一轮多等几秒也要有记忆(`prefetch` 因此不会把注入率打下来);`false` = 未命中就跳过本轮注入,严格零等待 |
-| `prefetchFallbackTimeoutMs` | `3500` | 上一条「补做」**用户愿意等多久**。`timeoutMs` 是「一次重建最多花多久」(8s,防止自掐),两者目的不同。实测未命中轮 p50 要等 5.2s,超预算就提前放弃、降级为原文碎片注入。设 `0` 表示不额外限制(退回旧行为) |
+| `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。命中时零等待;未命中时按 `prefetchFallbackMode` 决定怎么办 |
+| `prefetchFallbackMode` | `raw` | 预取未命中时:**`raw`**(默认)0 等待,直接把本轮检索到的原文碎片顶上去,同时后台为该键预取下一轮; **`wait`** 当轮阻塞补做一次重建(最多等 `prefetchFallbackTimeoutMs`); **`skip`** 未命中就跳过本轮注入。默认改成 `raw` 的依据:96 轮日志回放里,3500ms 预算内 LLM 重建**一次都没完整成功**(成功的 3 次耗时 4194 / 4323 / 5005ms),8 次补做里 6 次最终也只是原文碎片 —— 等 3.9 秒和不等产出完全相同 |
+| `prefetchFallbackTimeoutMs` | `3500` | 仅 `prefetchFallbackMode='wait'` 时生效:补做**愿意等多久**。`timeoutMs` 是「一次重建最多花多久」(8s,防止自掐),两者目的不同。超预算就提前放弃、降级为原文碎片注入。设 `0` 表示不额外限制(等于 `timeoutMs`) |
 
 ### 注入 `inject.` / 查询 `query.`
 
@@ -472,6 +472,10 @@ flowchart LR
 - [x] 修「近重复不收敛」:改口判定补一条「同一件事的措辞漂移」通道(虚词互换才放行、实词与数字替换一律出局、单侧差异 ≤8 字),并让它与「整句是另一句的一部分」互斥——原先两道闸互补留洞,同一件事的四种说法可以长期并存;新增 `findDuplicatePairs` 在巩固时按 `keepScore` 收敛存量近重复(只标 `superseded`,可 `edit` 翻案);设置页(13 个开关 + 运行统计 + 一键还原)与 README 二次开发反馈入口 —— v0.1.29;
 - [x] 修「设置页装好了却看不见」:两个独立原因,都静默。一是 `dsh.client.inject` 没声明 `ui-settings` / `ui-slots` / `ui-settings-plugins`,宿主就不会声明 `settings.section` 槽,而插件是「等槽出现才注册」—— 槽永不出现,回调永不执行,界面上零报错;二是 `sync-plugin` 只镜像 `ui/` 与 `dist/`,漏掉手写的 `lib/client.js`,于是每次同步后服务端是新的、客户端还是旧的。现在补齐声明、镜像列表加 `lib`、`verify-sea.mjs` 加三条断言盯住声明 —— v0.1.30;
 - [x] 设置页收尾三件事:运行统计改为「本进程 + 落盘累计」合并展示(`readStatsFile` 读 `logs/stats.json`,逐字段取 max,坏数据归零不透传),页面每 15 秒自刷一次(隐藏标签页跳过、表单有未保存改动时不动);去掉「记忆识海 →」入口(识海页本身没打磨好,不该当门面);顶部文案改成口语化的一句请求 + 说清反馈该带复现步骤 —— v0.1.31;
+- [x] 修「运行统计每次重启被擦成 1」:`RebuildLogger` 构造函数从不读回 `stats.json`,`flushStats()` 又拿内存那份整体覆盖 —— 七份日志合计 94 轮,盘上只剩 1。现在构造时用 `readStatsFile` 播种、落盘前用 `mergeStats` 逐字段取 max(两份描述同一段历史,相加会重复计数),并补 `resetStats()` 直接写盘点零(不能走 `flushStats`,否则 max 会把旧值读回来)—— v0.1.32;
+- [x] 修「近重复收敛不掉」:门槛不是原因(实测 containment 0.909–0.955,全在 0.85 之上,降到 0.75 配对数也不变),原因是 `judgeSupersede` 的 `sameFact` 与 `sameTemplate` **互斥** —— 「分两条链路」↔「有两条链路」这种纯虚词互换被判成 `sameTemplate=true / sameFact=false`,既进不了 `findTwin` 又进不了 `findSupersedePairs`,两道闸中间留洞。加第三维 `formVariant`,`findDuplicatePairs` 改判它,实库配对 2 → 3 —— v0.1.32;
+- [x] 修「降级注入是原文堆砌」:同一条记忆的三种说法各占一行、`[lingshu]` 的用户原话与 `[mnemon]` 的整篇文档摘要一起塞进来、最后一行被 `slice` 砍成半句。`buildRawInjectionText` 改为 priority 降序 → `similarity ≥ 0.75` 去重 → 两趟铺设(每类配额 60% 防独占,余量由别类补满)→ 句读截断,句读太靠前则整条丢弃 —— v0.1.32;
+- [x] 修「预取未命中白等 3.7–4.2 秒」:96 轮回放显示 3500ms 预算内 LLM 重建**一次都没完整成功**(成功的 3 次 4194/4323/5005ms),8 次补做里 6 次最终也只是原文碎片 —— 等与不等产出等价。新增 `rebuild.prefetchFallbackMode`(默认 `raw`:0 等待原文直出 + 照常排后台预取;`wait` 旧阻塞行为;`skip` 旧空一轮),移除旧布尔 `prefetchFallback` —— v0.1.32;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)

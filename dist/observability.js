@@ -41,6 +41,34 @@ export function readStatsFile(logDir) {
         return null;
     }
 }
+/** 计数器字段:合并时逐字段取较大值(它们只增不减)。 */
+const COUNTER_KEYS = [
+    'rounds',
+    'hits',
+    'rebuilt',
+    'injected',
+    'replaced',
+    'truncated',
+    'partial',
+    'errors',
+];
+/**
+ * 合并两份统计:计数取 max,lastRoundAt 取较新的时间戳。
+ *
+ * 为什么是 max 而不是相加:两份统计描述的是**同一段历史**的不同视图(内存里这份
+ * 从种子开始累加,磁盘上那份可能来自更早的实例),相加会把同一轮数两次;
+ * 取 max 最多保守地少算(本进程新增的轮次本来就在内存这份里),不会虚高。
+ */
+export function mergeStats(a, b) {
+    if (!b)
+        return a;
+    const out = { ...a };
+    for (const k of COUNTER_KEYS) {
+        out[k] = Math.max(a[k] ?? 0, b[k] ?? 0);
+    }
+    out.lastRoundAt = a.lastRoundAt > b.lastRoundAt ? a.lastRoundAt : b.lastRoundAt;
+    return out;
+}
 function truncate(s, max) {
     if (!s)
         return '';
@@ -75,6 +103,14 @@ export class RebuildLogger {
         this.includeFragments = opts.includeFragments;
         this.logger = opts.logger;
         this.retainDays = opts.retainDays ?? 0;
+        // 用磁盘上的历史累计做种子。
+        //
+        // 不种子的后果(0.1.31 实测):进程内 stats 从 0 起,而 flushStats 是整体覆盖写,
+        // 于是 DSH 每次重启后的第一次落盘就把文件里的历史擦成 1 —— 日志里明明跑了 94 轮,
+        // 设置页显示 1。种子化之后,重启既不归零,也不会把文件里的更大值覆盖成小值。
+        const persisted = readStatsFile(this.logDir);
+        if (persisted)
+            this.stats = persisted;
     }
     /** 当前轮日志文件名(按天滚动)。 */
     todayFile() {
@@ -176,14 +212,22 @@ export class RebuildLogger {
             }
         }
     }
-    /** 原子写 stats.json(节流外也可主动调用)。 */
+    /**
+     * 原子写 stats.json(节流外也可主动调用)。
+     *
+     * 写之前先跟磁盘上的旧值逐字段取 max:多个进程/多次重启可能交替持有统计
+     * (DSH 重启后新旧实例短暂共存),整体覆盖会让较大的一份白丢。取 max 对
+     * 「只增计数器」是正确的合并,lastRoundAt 取较新的那个时间戳。
+     */
     flushStats() {
         this.lastStatsWrite = Date.now();
         try {
             fs.mkdirSync(this.logDir, { recursive: true });
             const p = path.join(this.logDir, 'stats.json');
+            const merged = mergeStats(this.stats, readStatsFile(this.logDir));
+            this.stats = merged;
             const tmp = `${p}.tmp`;
-            fs.writeFileSync(tmp, JSON.stringify(this.stats, null, 2), 'utf8');
+            fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
             fs.renameSync(tmp, p);
         }
         catch (err) {
@@ -203,6 +247,37 @@ export class RebuildLogger {
      */
     persistedStats() {
         return readStatsFile(this.logDir);
+    }
+    /**
+     * 把累计统计清零并立即落盘。
+     *
+     * 为什么需要显式入口:种子化 + max 合并之后计数器**只会增不会减**,
+     * 没有清零手段就再也回不到 0(改坏一处就永远带着错的历史)。清理走这里,
+     * 而不是让用户去 hand-edit stats.json —— 那条路会撞上 max 合并被写回来。
+     */
+    resetStats() {
+        this.stats = {
+            rounds: 0,
+            hits: 0,
+            rebuilt: 0,
+            injected: 0,
+            replaced: 0,
+            truncated: 0,
+            partial: 0,
+            errors: 0,
+            lastRoundAt: '',
+        };
+        try {
+            fs.mkdirSync(this.logDir, { recursive: true });
+            const p = path.join(this.logDir, 'stats.json');
+            const tmp = `${p}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(this.stats, null, 2), 'utf8');
+            fs.renameSync(tmp, p);
+        }
+        catch (err) {
+            this.logger.warn(`[recall-rebuild] 重置统计文件失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return { ...this.stats };
     }
 }
 /** 给 verify 用的纯函数:从日志条目提取碎片对比段(原文 vs 重建)。 */

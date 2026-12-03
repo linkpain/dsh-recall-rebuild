@@ -22,9 +22,17 @@ export const recallRebuildSchema = Schema.object({
         maxTokens: Schema.number().min(64).max(4096).default(1024),
         timeoutMs: Schema.number().min(500).max(30000).default(8000),
         prefetch: Schema.boolean().default(true),
-        // 预取未命中时的兜底:true = 当轮阻塞式重建(最多等 timeoutMs,但这一轮一定有记忆);
-        // false = 跳过本轮注入,只排后台预取(0 等待,但新话题/首轮会空一轮)。
-        prefetchFallback: Schema.boolean().default(true),
+        // 预取未命中时怎么办 —— 这是「本轮记忆新鲜度」与「本轮等待时间」的直接换算。
+        //   'raw'  (默认) 立即用检索到的原文碎片注入(0 等待),同时后台为下一轮预取;
+        //   'wait'        当轮阻塞式重建,最多等 prefetchFallbackTimeoutMs(记忆当轮可见,但要等);
+        //   'skip'        不注入,只排后台预取(0 等待,这一轮没有记忆)。
+        // 默认 'raw' 的依据:96 轮线上日志回放,给 'wait' 3500ms 预算时 LLM 重建
+        // **一次都没有完整成功**(成功的 3 例耗时 4194/4323/5005ms,全在预算外),
+        // 8 轮里 2 轮掐断抢救、6 轮降级原文 —— 也就是说 3.9 秒等待换来的是原文,
+        // 与 'raw' 的产出完全等价,白等的就是那 3.9 秒。
+        prefetchFallbackMode: Schema.union(['raw', 'wait', 'skip']).default('raw'),
+        // 'wait' 模式的等待上限。0 = 不限(等于 timeoutMs),不是「不等」——
+        // 不想等请把 prefetchFallbackMode 设成 'raw'。
         prefetchFallbackTimeoutMs: Schema.number().min(0).max(30000).default(3500),
     }).default({}),
     inject: Schema.object({

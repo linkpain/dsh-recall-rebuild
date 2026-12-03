@@ -15,11 +15,12 @@ export interface RebuildLogEntry {
     /**
      * 注入内容来源:prefetch = 上一轮后台预取(pre-step 0 等待);inline = 当轮阻塞重建;
      * raw = 重建被关掉,直接注入检索到的原文碎片;
+     * raw-prefetch = 预取未命中,直接用本轮碎片原文顶上(0 等待,后台重排下一轮);
      * fallback = 重建失败(超时/空回复),退化为原文碎片注入。
      * raw 与 fallback 的正文形态相同,分开只因成因不同 —— 前者是用户的配置选择,
      * 后者是运行时的失败降级,统计与排障要能区分。
      */
-    rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'fallback';
+    rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'raw-prefetch' | 'fallback';
     /** 重建正文是否因超 maxOutputChars 被截断(截断率是「最大长度是否够用」的唯一信号)。 */
     truncated?: boolean;
     /** 是否为超时抢救出的半截结果:内容真实但没写完(与 truncated 是两件事)。 */
@@ -46,6 +47,14 @@ export interface Stats {
  * null,由调用方决定怎么显示:这里的失败绝不能影响设置页本身可用。
  */
 export declare function readStatsFile(logDir: string): Stats | null;
+/**
+ * 合并两份统计:计数取 max,lastRoundAt 取较新的时间戳。
+ *
+ * 为什么是 max 而不是相加:两份统计描述的是**同一段历史**的不同视图(内存里这份
+ * 从种子开始累加,磁盘上那份可能来自更早的实例),相加会把同一轮数两次;
+ * 取 max 最多保守地少算(本进程新增的轮次本来就在内存这份里),不会虚高。
+ */
+export declare function mergeStats(a: Stats, b: Stats | null): Stats;
 export declare class RebuildLogger {
     private readonly logDir;
     private readonly enabled;
@@ -81,7 +90,7 @@ export declare class RebuildLogger {
         rebuilt: string;
         injection: 'replaced' | 'appended' | 'none';
         latencyMs: number;
-        rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'fallback';
+        rebuiltFrom?: 'prefetch' | 'inline' | 'raw' | 'raw-prefetch' | 'fallback';
         truncated?: boolean;
         partial?: boolean;
         error?: string;
@@ -94,7 +103,13 @@ export declare class RebuildLogger {
      * logDir 指到一个共用目录,误删别人的日志比留着旧日志糟糕得多。
      */
     pruneOldLogs(): void;
-    /** 原子写 stats.json(节流外也可主动调用)。 */
+    /**
+     * 原子写 stats.json(节流外也可主动调用)。
+     *
+     * 写之前先跟磁盘上的旧值逐字段取 max:多个进程/多次重启可能交替持有统计
+     * (DSH 重启后新旧实例短暂共存),整体覆盖会让较大的一份白丢。取 max 对
+     * 「只增计数器」是正确的合并,lastRoundAt 取较新的那个时间戳。
+     */
     flushStats(): void;
     /** 当前累计统计(本进程内存,读给宿主用)。 */
     snapshot(): Stats;
@@ -106,6 +121,14 @@ export declare class RebuildLogger {
      * 合并成一个会让「刚重启所以是 0」和「真的没跑过」分不清。
      */
     persistedStats(): Stats | null;
+    /**
+     * 把累计统计清零并立即落盘。
+     *
+     * 为什么需要显式入口:种子化 + max 合并之后计数器**只会增不会减**,
+     * 没有清零手段就再也回不到 0(改坏一处就永远带着错的历史)。清理走这里,
+     * 而不是让用户去 hand-edit stats.json —— 那条路会撞上 max 合并被写回来。
+     */
+    resetStats(): Stats;
 }
 /** 给 verify 用的纯函数:从日志条目提取碎片对比段(原文 vs 重建)。 */
 export declare function fragmentSample(entry: RebuildLogEntry): {

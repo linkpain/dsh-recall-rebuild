@@ -8,6 +8,26 @@
 
 暂无。
 
+## [0.1.32] - 2026-12-02
+
+四项都是「数据说了算」的修补:先拿线上日志和库里的真实条目量出问题有多大,再动代码。
+
+### Fixed
+
+- **运行统计每次重启都被擦成 1**(设置页那一栏永远是个位数)。三个原因叠在一起:`RebuildLogger` 的 `stats` 恒从 0 起、`flushStats()` 拿内存里的这份**整体覆盖**写盘、构造函数又从不读回已有文件 —— 于是每次重启后的第一次落盘就把历史累计抹掉。实测七份日志加起来 **94 轮**,而 `stats.json` 写着 `"rounds":1`;设置页文案却承诺「重启不归零」。
+  现在构造函数用 `readStatsFile(this.logDir)` 播种,落盘前用新增的 `mergeStats(a, b)` 与盘上那份**逐字段取 max**(不是相加 —— 两份描述的是同一段历史,相加会重复计数),`lastRoundAt` 取较新的字符串。另加 `resetStats()` 作为清零入口:播种 + max 合并之后计数器只会增不会减,没有显式的清零口就永远回不到 0,而它必须**直接写盘**、不能走 `flushStats()`,否则 max 合并会把刚清掉的值又读回来。
+- **近重复条目长期并存、收敛不掉**。线上库里 Jaccard ≥ 0.55 的近重复有 30 对,最大一组三条 active 并存:「走两条独立链路…」/「分两条链路…」/「有两条链路…」。
+  根因不是相似度门槛:实测三方 containment 都在 0.909–0.955,**全部高于 0.85 的门槛**,把门槛降到 0.75 配对数也不变。真正的原因在判定函数里 —— `judgeSupersede` 的 `sameFact` 与 `sameTemplate` 是**互斥**的,而「分→有」这种纯虚词互换恰好被判成 `sameTemplate=true / sameFact=false`:既不够格进 `findTwin`(要求 `sameFact && !sameTemplate`),也不够格进 `findSupersedePairs`(要求 `sameTemplate && !sameFact`)。两道闸互补,中间留了一个洞,同一件事的任意多个说法都能从洞里漏过去。
+  修法是把判定结果加第三维 `formVariant`(`contained || relaxed`),让「同一件事的措辞漂移」自成一路,`findDuplicatePairs` 改判 `formVariant` 而不是 `sameFact`。实库回放:配对 2 → 3,并存的另外两条都被 `keepScore` 最高的那条收敛。
+- **降级注入是原文堆砌**。重建失败时的正文直接把检索结果按 `- [type](scene) content` 一行一条堆上去:同一条记忆的三种说法各占一行、`[lingshu]` 里用户的原话和 `[mnemon]` 里的整篇文档摘要也跟着进来,最后一行还被 `slice` 砍成半句。
+  `buildRawInjectionText` 重写:按 `priority` 降序(同分取新)后先按 `similarity ≥ 0.75` 去重,再两趟铺设 —— 第一趟给每个 `type` `max(120, 60% 预算)` 的配额(免得一类独占整个窗口),第二趟把被配额挡下的按序补满,单行超预算改在句读处截断,`clipAtSentence` 在找不到靠后句读时整条丢弃(不留半句)。
+- **预取未命中时要白等 3.7–4.2 秒,而等与不等产出一样**。原设计:未命中就「当轮阻塞补做一次重建」,给 3500ms 独立预算,指望等到一段比原文碎片更好的回忆。96 轮日志回放否掉了这个前提 —— 有 `rebuiltFrom` 的 22 轮里 inline 成功了 3 次,**耗时 4194 / 4323 / 5005ms**,全部超出预算;8 次补做有 6 次最终仍是原文碎片,唯一提前收手的那次(606ms)是模型直接报错。
+  新增 `rebuild.prefetchFallbackMode`(三档),`raw` 为默认:0 等待,直接用本轮检索到的原文碎片顶上(形态由上面那条的 `buildRawInjectionText` 保证),同时照常排后台预取,下一轮就能落到精确命中档。`wait` 保留旧的阻塞补做,`skip` 保留旧的空一轮。原来那个布尔 `prefetchFallback` 直接移除,不留兼容分支 —— 它表达的「等或者空着」二选一,恰好就是这次要否掉的东西。
+
+### Tests
+
+- `verify.mjs` 448 → **481** 条:`mergeStats` 的 max 语义 / 重启后接着落盘值数 / 清零后不被合并回来(顺带发现原 `obsNoFrag` 与 `obs` 共用临时目录,播种后不再是「独立计数」,已拆成两个目录);`judgeSupersede` 的 `formVariant` 四个方向(虚词互换算、换值不算、无关主题不算、与 `sameFact` 各自独立)+`findDuplicatePairs` 的收敛六条(含「一条只被配对一次」);`buildRawInjectionText` 七条(多说法只留一行、留 priority 高的、单一类型 ≤60%、配额挡下的由别类补上、句读处截断、不留半句、句读太靠前整条丢掉);`prefetchFallbackMode` 四档 + 旧断言按新语义重写(默认轮现在注入原文并标 `raw-prefetch`,`wait`/`skip` 语义各自显式传参验证)。
+
 ## [0.1.31] - 2026-12-02
 
 设置页能用之后暴露了三个问题:统计永远是 0、识海入口是个难看的跳板、顶部那句话读着别扭。这一版把它们一起收掉。

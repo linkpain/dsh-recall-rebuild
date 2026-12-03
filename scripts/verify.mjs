@@ -51,7 +51,13 @@ check('Config consolidate 默认开启', cfg.consolidate.enabled === true && cfg
 check('Config 巩固节奏被压住(40 碎片 / 8 小时)', cfg.consolidate.minIntervalMs === 28800000, String(cfg.consolidate.minIntervalMs));
 check('Config 重建超时覆盖真实耗时(p50 6.4s)', cfg.rebuild.timeoutMs >= 7000, String(cfg.rebuild.timeoutMs));
 check('Config 重建输出上限放宽', cfg.rebuild.maxOutputChars >= 800, String(cfg.rebuild.maxOutputChars));
-check('Config 预取默认开启兜底', cfg.rebuild.prefetch === true && cfg.rebuild.prefetchFallback === true);
+check('Config 预取默认开启兜底', cfg.rebuild.prefetch === true);
+// 兜底行为默认是 'raw'(0 等待原文直出),不是 'wait'(阻塞补做 3.5s)。
+// 依据:96 轮回放里阻塞补做从未在预算内拿到完整重建,等与不等产出等价。
+check('Config 预取兜底默认不阻塞(raw)', cfg.rebuild.prefetchFallbackMode === 'raw', String(cfg.rebuild.prefetchFallbackMode));
+check('Config 预取兜底可选等待/跳过',
+  plugin.Config({ rebuild: { prefetchFallbackMode: 'wait' } }).rebuild.prefetchFallbackMode === 'wait'
+  && plugin.Config({ rebuild: { prefetchFallbackMode: 'skip' } }).rebuild.prefetchFallbackMode === 'skip');
 // 阻塞补做的时间预算独立于 timeoutMs:8s 是「别把自己掐断」,3.5s 才是「用户愿意等多久」
 check('Config 阻塞补做有独立时间预算', cfg.rebuild.prefetchFallbackTimeoutMs === 3500 && cfg.rebuild.prefetchFallbackTimeoutMs < cfg.rebuild.timeoutMs, String(cfg.rebuild.prefetchFallbackTimeoutMs));
 // A:巩固条目必须过相关性门槛才参与竞争,0 会退回「全量注入」的旧行为
@@ -317,13 +323,18 @@ check('obs:记录注入方式与耗时', firstEntry.injection === 'replaced' && 
 const secondEntry = JSON.parse(obsLines[1]);
 check('obs:零命中轮次也有记录', secondEntry.hitCount === 0 && secondEntry.injection === 'none');
 check('obs:fragmentSample 对比段可读', fragmentSample(firstEntry).original[0].includes('冰美式') && fragmentSample(firstEntry).rebuilt.includes('黑猫'));
-// 关闭 fragments 的日志器
-const obsNoFrag = new RebuildLogger({ logDir: obsDir, enabled: true, includeFragments: false, logger });
+// 关闭 fragments 的日志器。**必须单独目录**:统计现在是「内存计数 + 落盘做种子」,
+// 共用 obsDir 会让这个实例一建好就继承上面的累计值,「独立计数」就测不出来了。
+const obsNoFragDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-obsf-'));
+const obsNoFrag = new RebuildLogger({ logDir: obsNoFragDir, enabled: true, includeFragments: false, logger });
 obsNoFrag.log({
   userKey: null, isolation: 'off', query: 'q', hitCount: 1, memoryIds: ['x'],
   fragments: ['不应出现在日志中'], rebuilt: '重建结果', injection: 'appended', latencyMs: 5,
 });
-const noFragLine = JSON.parse(fs.readFileSync(path.join(obsDir, obsFiles[0]), 'utf8').trim().split('\n').at(-1));
+const noFragFile = fs.readdirSync(obsNoFragDir).find((n) => n.endsWith('.log'));
+const noFragLine = JSON.parse(
+  fs.readFileSync(path.join(obsNoFragDir, noFragFile), 'utf8').trim().split('\n').at(-1),
+);
 check('obs:includeFragments=false 省略碎片', noFragLine.fragments.length === 0 && noFragLine.rebuilt === '重建结果');
 obs.flushStats();
 const stats = JSON.parse(fs.readFileSync(path.join(obsDir, 'stats.json'), 'utf8'));
@@ -340,6 +351,21 @@ check('obs:readStatsFile 读回落盘统计',
   JSON.stringify(persisted));
 check('obs:persistedStats 与文件一致',
   JSON.stringify(obs.persistedStats()) === JSON.stringify(persisted));
+// 种子化:新实例(模拟 DSH 重启)必须接着磁盘上的累计值数,而不是从 0 开始。
+// 0.1.31 的实测故障就是这样:日志里 94 轮,重启后 stats.json 被覆盖成 1,设置页显示 1。
+const obsRestarted = new RebuildLogger({ logDir: obsDir, enabled: true, includeFragments: true, logger });
+check('obs:重启后新实例接着落盘值数(不从 0 起)',
+  obsRestarted.snapshot().rounds === 2 && obsRestarted.snapshot().hits === 1,
+  JSON.stringify(obsRestarted.snapshot()));
+obsRestarted.log({
+  userKey: null, isolation: 'off', query: 'q', hitCount: 0, memoryIds: [],
+  fragments: [], rebuilt: '', injection: 'none', latencyMs: 1,
+});
+obsRestarted.flushStats();
+const afterRestart = readStatsFile(obsDir);
+check('obs:重启后继续累加而不是覆盖 2+1',
+  Boolean(afterRestart) && afterRestart.rounds === 3,
+  JSON.stringify(afterRestart));
 check('obs:readStatsFile 缺文件返回 null', readStatsFile(path.join(obsDir, 'nope')) === null);
 // 坏文件绝不能抛:设置页的可用性不能被一个坏 stats.json 拖死。
 const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-broken-'));
@@ -351,6 +377,26 @@ check('obs:readStatsFile 非法字段归零而不是原样透传',
   Boolean(coerced) && coerced.rounds === 0 && coerced.hits === 0 && coerced.lastRoundAt === '',
   JSON.stringify(coerced));
 fs.rmSync(brokenDir, { recursive: true, force: true });
+// 清零入口:种子化 + max 合并之后计数器只增不减,没有 resetStats 就再也回不到 0。
+const obsReset = new RebuildLogger({ logDir: obsDir, enabled: true, includeFragments: true, logger });
+check('obs:resetStats 前是累计值', obsReset.snapshot().rounds === 3);
+const resetSnap = obsReset.resetStats();
+const resetFile = readStatsFile(obsDir);
+check('obs:resetStats 清内存并直接写盘',
+  resetSnap.rounds === 0 && obsReset.snapshot().rounds === 0 &&
+  Boolean(resetFile) && resetFile.rounds === 0 && resetFile.lastRoundAt === '',
+  JSON.stringify(resetFile));
+// 清零后继续跑,再 flush 不能被 max 合并把旧值写回来(那等于清零无效)。
+obsReset.log({
+  userKey: null, isolation: 'off', query: 'q', hitCount: 1, memoryIds: ['x'],
+  fragments: [], rebuilt: 'r', injection: 'appended', latencyMs: 1,
+});
+obsReset.flushStats();
+const afterReset = readStatsFile(obsDir);
+check('obs:清零后重新计数从 1 开始(旧值不被合并回来)',
+  Boolean(afterReset) && afterReset.rounds === 1 && afterReset.hits === 1,
+  JSON.stringify(afterReset));
+fs.rmSync(obsNoFragDir, { recursive: true, force: true });
 fs.rmSync(obsDir, { recursive: true, force: true });
 
 // ── 2f. 睡眠巩固层 ───────────────────────────────────────────
@@ -524,6 +570,64 @@ check('sup:整块换掉(换工作)→ 不是改口模板',
   judgeSupersede('用户想换工作,正在投简历', '用户已经换到新公司了', 0.6).sameTemplate === false);
 check('sup:分数不够时两个标记都为 false',
   (() => { const j = judgeSupersede('用户住在杭州', '用户养了一只猫', 0.6); return !j.sameTemplate && !j.sameFact; })());
+
+// 纯虚词互换(分→有)必须能被认成「换了说法」:sameFact 与 sameTemplate 是互斥的,
+// 这类句子会被判成 sameTemplate=true / sameFact=false,于是 findTwin 与
+// findSupersedePairs 双双跳过它 —— 存量里同一件事就永远留着两个说法(线上实测三组并存)。
+check('sup:纯虚词互换被认成「换了说法」(formVariant)',
+  judgeSupersede(
+    '卡片更新分两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。',
+    '卡片更新有两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。',
+    0.6,
+  ).formVariant === true);
+check('sup:换了值不算「换了说法」',
+  judgeSupersede('用户住在杭州', '用户住在成都', 0.6).formVariant === false);
+check('sup:无关主题不算「换了说法」',
+  judgeSupersede('用户住在杭州', '用户养了一只猫', 0.6).formVariant === false);
+check('sup:formVariant 与 sameFact 各自独立成立',
+  (() => {
+    const dup = judgeSupersede('用户住在杭州', '用户住在杭州', 0.6);
+    return dup.sameFact === true && dup.formVariant === true;
+  })());
+
+// 存量去重(findDuplicatePairs):同一件事的两种写法必须收敛成一条。
+const { findDuplicatePairs } = await import(`${distUrl}consolidated.js`);
+const dupBase = {
+  userKey: null, type: 'stable-fact', sourceIds: ['r1'], confidence: 0.6,
+  status: 'active', createdAt: nowMs - 86_400_000, updatedAt: nowMs - 86_400_000, touchCount: 0,
+};
+const dupGroup = [
+  { ...dupBase, id: 'dup_a', content: '卡片更新分两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。', confidence: 0.7 },
+  { ...dupBase, id: 'dup_b', content: '卡片更新有两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。', confidence: 0.5 },
+];
+const dupPairs = findDuplicatePairs(dupGroup, nowMs);
+check('dup:纯虚词互换的近重复被收敛',
+  dupPairs.length === 1 && dupPairs[0][0] === 'dup_a' && dupPairs[0][1] === 'dup_b',
+  JSON.stringify(dupPairs));
+check('dup:保留更该留的那条(keepScore 高的当 keep)',
+  dupPairs[0]?.[0] === 'dup_a');
+check('dup:已 superseded 的不再参与', (() => {
+  const withDead = [...dupGroup, { ...dupBase, id: 'dup_dead', content: '无关内容,不该被配对' }];
+  return findDuplicatePairs(withDead, nowMs).every(([k, o]) => k !== 'dup_dead' && o !== 'dup_dead');
+})());
+check('dup:不同类型不配对',
+  findDuplicatePairs([{ ...dupGroup[0] }, { ...dupGroup[1], type: 'preference' }], nowMs).length === 0);
+check('dup:换了值不配对',
+  findDuplicatePairs([
+    { ...dupBase, id: 'v1', content: '用户住在杭州' },
+    { ...dupBase, id: 'v2', content: '用户住在成都' },
+  ], nowMs).length === 0);
+check('dup:无关内容不配对',
+  findDuplicatePairs([
+    { ...dupBase, id: 'w1', content: '用户住在杭州' },
+    { ...dupBase, id: 'w2', content: '用户养了一只叫煤球的猫' },
+  ], nowMs).length === 0);
+check('dup:一条只被配对一次(不重复删)',
+  findDuplicatePairs([
+    { ...dupBase, id: 'g1', content: '卡片更新分两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。', confidence: 0.7 },
+    { ...dupBase, id: 'g2', content: '卡片更新有两条链路：PR 合并只改文案,版本号只由全量 probe 刷新。' },
+    { ...dupBase, id: 'g3', content: '卡片更新有两股链路：PR 合并只改文案,版本号只由全量 probe 刷新。' },
+  ], nowMs).every(([k, o]) => k !== o));
 
 const csSup = new ConsolidatedStore(fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-sup-')), logger);
 csSup.load();
@@ -1278,17 +1382,24 @@ rc.registerRecallRebuild(pf.ctx, fakeStore, plugin.Config({}), {
 }, undefined, { log: (e) => pfLogs.push(e) });
 const pfListener = pf.listeners.find((l) => l.event === 'agent/pre-step').fn;
 
-// 第一轮:没有缓存 → 降级为当轮阻塞重建(inline),而不是空一轮。
-// 这是 prefetchFallback 的语义:旧实现一次 miss 就等于这一轮彻底没有记忆,
-// 线上注入率因此从 93% 掉到 15%。
+// 第一轮:没有缓存 → 默认模式 'raw':0 等待,直接把本轮碎片原文顶上去。
+// 线上 96 轮回放:阻塞补做给 3500ms 预算,LLM 重建一次都没完整成功
+// (成功的 3 次耗时 4194/4323/5005ms),8 次补做里 6 次最终也只是原文碎片 ——
+// 等 3.9 秒的产出与不等完全一样,所以默认不再等。
 const pfTurn1 = [mkMsg('user', '我下午想喝点冰的咖啡')];
+const pfT0 = Date.now();
 const pfRes1 = await runPreStep(pfListener, pfTurn1, { kind: 'enter', messages: pfTurn1 });
-check('prefetch:首轮无缓存时降级为当轮重建并注入',
+const pfElapsed1 = Date.now() - pfT0;
+check('prefetch:首轮无缓存时直接用原文顶着(不空一轮)',
   pfRes1.messages.length === pfTurn1.length + 1
   && rc.isOurInjection(pfRes1.messages[pfRes1.messages.length - 1]));
-check('prefetch:降级轮日志标注 inline',
-  pfLogs.length === 1 && pfLogs[0].rebuiltFrom === 'inline', JSON.stringify(pfLogs[0] ?? null));
-check('prefetch:降级轮确实调用了 LLM', pf.state.calls === 1, String(pf.state.calls));
+// 只断言耗时:后台预取是同时排出去的,state.calls 会立刻加一,
+// 拿它证明「没等」会误判 —— 真正的证据是这轮根本没等它回来。
+check('prefetch:默认模式不阻塞等待重建', pfElapsed1 < 150, `${pfElapsed1}ms`);
+check('prefetch:原文顶上的那轮日志标注 raw-prefetch',
+  pfLogs.length === 1 && pfLogs[0].rebuiltFrom === 'raw-prefetch', JSON.stringify(pfLogs[0] ?? null));
+check('prefetch:原文顶上那轮的正文不含标记语法标签以外的装饰',
+  /^- \[/.test(pfLogs[0]?.rebuilt ?? ''), JSON.stringify(pfLogs[0]?.rebuilt ?? null));
 
 await rc.flushRecallPrefetch();
 
@@ -1311,6 +1422,15 @@ check('prefetch:缓存键按记忆 id 集合去重',
   rc.prefetchKey(fakeStore.search('x', 5), null) === rc.prefetchKey(fakeStore.search('y', 5), null));
 check('prefetch:不同用户不共用缓存',
   rc.prefetchKey(fakeStore.search('x', 5), null) !== rc.prefetchKey(fakeStore.search('x', 5), 'u1'));
+// 兜底行为三档:raw(默认,原文直出)/ wait(旧行为,阻塞补做)/ skip(空一轮)。
+// 未知值一律回落 'raw' —— 宁可少等,也不要因为配置写错又变回 3.9 秒。
+check('prefetch:兜底模式默认 raw', rc.prefetchFallbackMode(cfg) === 'raw', rc.prefetchFallbackMode(cfg));
+check('prefetch:兜底模式可显式选 wait',
+  rc.prefetchFallbackMode(plugin.Config({ rebuild: { prefetchFallbackMode: 'wait' } })) === 'wait');
+check('prefetch:兜底模式可显式选 skip',
+  rc.prefetchFallbackMode(plugin.Config({ rebuild: { prefetchFallbackMode: 'skip' } })) === 'skip');
+check('prefetch:兜底模式遇未知值回落 raw',
+  rc.prefetchFallbackMode({ ...cfg, rebuild: { ...cfg.rebuild, prefetchFallbackMode: 'nonsense' } }) === 'raw');
 
 // 阻塞式重建仍然可用(prefetch=false):当轮就能拿到结果,日志标注 inline
 const inl = slowRecallCtx(5);
@@ -1326,11 +1446,11 @@ check('prefetch:prefetch=false 日志标注 inline',
   inlLogs.some((e) => e.rebuiltFrom === 'inline'), JSON.stringify(inlLogs.map((e) => e.rebuiltFrom ?? null)));
 rc.resetRecallPrefetch();
 
-// prefetchFallback=false:坚持 0 等待,没缓存就空一轮(只排后台预取)
+// prefetchFallbackMode='skip':坚持 0 等待,没缓存就空一轮(只排后台预取)
 const nf = slowRecallCtx(200);
 const nfLogs = [];
 rc.resetRecallPrefetch();
-rc.registerRecallRebuild(nf.ctx, fakeStore, plugin.Config({ rebuild: { prefetchFallback: false } }), {
+rc.registerRecallRebuild(nf.ctx, fakeStore, plugin.Config({ rebuild: { prefetchFallbackMode: 'skip' } }), {
   debug: () => {}, info: () => {}, warn: () => {}, error: () => {},
 }, undefined, { log: (e) => nfLogs.push(e) });
 const nfListener = nf.listeners.find((l) => l.event === 'agent/pre-step').fn;
@@ -1338,15 +1458,16 @@ const nfTurn = [mkMsg('user', '我下午想喝点冰的咖啡')];
 const nfT0 = Date.now();
 const nfRes = await runPreStep(nfListener, nfTurn, { kind: 'enter', messages: nfTurn });
 const nfElapsed = Date.now() - nfT0;
-check('prefetch:fallback=false 时不阻塞', nfElapsed < 150, `${nfElapsed}ms`);
-check('prefetch:fallback=false 时本轮不注入', nfRes.messages.length === nfTurn.length);
-check('prefetch:fallback=false 时仍排了后台预取', nf.state.calls === 1, String(nf.state.calls));
+check('prefetch:skip 模式不阻塞', nfElapsed < 150, `${nfElapsed}ms`);
+check('prefetch:skip 模式本轮不注入', nfRes.messages.length === nfTurn.length);
+check('prefetch:skip 模式仍排了后台预取', nf.state.calls === 1, String(nf.state.calls));
 // 近似命中的两个门槛是拿真实日志回放标定的,别随手改大:改大等于把「上一个话题」
 // 的重建误当成命中,注入内容跑题;改小则 miss 变多、又回到动辄 6 秒的阻塞等待。
 check('prefetch:近似命中重叠门槛是 0.2', rc.PREFETCH_APPROX_OVERLAP === 0.2, String(rc.PREFETCH_APPROX_OVERLAP));
 check('prefetch:近似命中窗口是 20 分钟', rc.PREFETCH_APPROX_TTL_MS === 20 * 60_000, String(rc.PREFETCH_APPROX_TTL_MS));
-check('prefetch:fallback=false 的跳过原因写进日志',
-  nfLogs.length === 1 && /预取未命中/.test(nfLogs[0].error ?? ''), JSON.stringify(nfLogs[0] ?? null));
+check('prefetch:skip 模式的跳过原因写进日志',
+  nfLogs.length === 1 && nfLogs[0].rebuiltFrom !== 'raw-prefetch' && /预取未命中/.test(nfLogs[0].error ?? ''),
+  JSON.stringify(nfLogs[0] ?? null));
 await rc.flushRecallPrefetch();
 rc.resetRecallPrefetch();
 
@@ -1374,6 +1495,49 @@ rc.resetRecallPrefetch();
   check('enabled=false:原文注入不含编造内容,直接来自检索碎片',
     rawLogs[0].rebuilt.includes('冰美式'), String(rawLogs[0]?.rebuilt ?? ''));
   rc.resetRecentInjection();
+}
+
+// 降级正文(重建关闭 / 重建失败)的形态:原文碎片不能「原样倒进去」。
+// 线上 79 轮里 33% 走这条路径,实测输出是三条近重复各占一行 + 用户原话 + 一整篇文档摘要,
+// 最后一行还被 slice 从中间砍断。这组断言锁住去重 / 分组配额 / 句读截断三件事。
+{
+  const mkRaw = (id, type, content, priority = 5, ts = '2026-12-01T00:00:00.000Z') => ({
+    id, content, type, sceneName: '', family: '', priority, timestampStr: ts,
+  });
+  // ① 同一件事的三个说法(实测 jwyqps / q9a5qa / i0cbkg 那种)
+  const trio = [
+    mkRaw('r1', 'stable-fact', '卡片更新走两条独立链路:PR 合并只改文案、图标和截图,版本号只由全量 probe 刷新。'),
+    mkRaw('r2', 'stable-fact', '卡片更新分两条链路:PR 合并只改文案、图标和截图,版本号只由全量 probe 刷新。'),
+    mkRaw('r3', 'stable-fact', '卡片更新有两条链路:PR 合并只改文案、图标和截图,版本号只由全量 probe 刷新。'),
+  ];
+  const deduped = rc.buildRawInjectionText(trio, 1200);
+  check('raw:同一条记忆的多个说法只留一行',
+    deduped.split('\n').length === 1, JSON.stringify(deduped));
+  check('raw:留下的是 priority 最高的那条',
+    deduped.includes('走两条独立链路'), deduped.slice(0, 60));
+
+  // ② 一整类条目不能把窗口塞满
+  const many = Array.from({ length: 12 }, (_, i) =>
+    mkRaw(`g${i}`, 'stable-fact', `第 ${i} 条互不相关的稳定事实,内容是编号 ${i} 的一条独立记录。`));
+  many.push(mkRaw('x1', 'preference', '用户偏好用中文回答,不要中英夹杂。'));
+  const quotaText = rc.buildRawInjectionText(many, 600);
+  const factLines = quotaText.split('\n').filter((l) => l.includes('[stable-fact]')).length;
+  const prefLines = quotaText.split('\n').filter((l) => l.includes('[preference]')).length;
+  check('raw:单一类型最多占用 60% 预算',
+    factLines < 12 && quotaText.length <= 700, `fact=${factLines} len=${quotaText.length}`);
+  check('raw:配额挡下的空位由其他类型补上',
+    prefLines === 1, `pref=${prefLines} text=${JSON.stringify(quotaText)}`);
+
+  // ③ 单行超预算时在句读处截断,不留半截词
+  const long = [mkRaw('l1', 'stable-fact', '第一句话说完了。第二句话也说完了。第三句话很长很长很长很长很长很长很长很长很长。')];
+  const clipped = rc.buildRawInjectionText(long, 60);
+  check('raw:超预算的单行在句读处截断', clipped.endsWith('。'), JSON.stringify(clipped));
+  check('raw:截断后不留半截句子',
+    clipped.split('。').filter(Boolean).every((s) => !/^[^。]{0,3}$/.test(s)), JSON.stringify(clipped));
+  // 一整句没有句读、且句读太靠前 → 宁可整条不留,也不要留半句话
+  const noBreak = [mkRaw('n1', 'stable-fact', '这是一整段没有任何标点分隔的长句子一直写下去写下去写下去写下去写下去写下去')];
+  check('raw:句读太靠前就整条丢掉', rc.buildRawInjectionText(noBreak, 50) === '',
+    JSON.stringify(rc.buildRawInjectionText(noBreak, 50)));
 }
 
 // A+B:巩固条目必须和当前话题相关才允许进窗,且只有真的用上了才 touch。
@@ -1456,7 +1620,7 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
   const badLogs = [];
   rc.resetRecallPrefetch();
   rc.registerRecallRebuild(bad.ctx, fakeStore,
-    plugin.Config({ rebuild: { prefetchFallback: false, timeoutMs: mode === 'slow' ? 500 : 5000 } }),
+    plugin.Config({ rebuild: { prefetchFallbackMode: 'skip', timeoutMs: mode === 'slow' ? 500 : 5000 } }),
     { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     undefined, { log: (e) => badLogs.push(e) });
   const badListener = bad.listeners.find((l) => l.event === 'agent/pre-step').fn;
@@ -1834,7 +1998,8 @@ console.log('[7] 阻塞预算与容量淘汰');
   const ebLogs = [];
   rc.resetRecallPrefetch();
   rc.registerRecallRebuild(eb.ctx, fakeStore, plugin.Config({
-    rebuild: { prefetchFallbackTimeoutMs: 250, timeoutMs: 5000 },
+    // 显式选 'wait' 才走「阻塞补做 + 按独立预算提前收手」这条路径。
+    rebuild: { prefetchFallbackMode: 'wait', prefetchFallbackTimeoutMs: 250, timeoutMs: 5000 },
   }), { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
   undefined, { log: (e) => ebLogs.push(e) });
   const ebListener = eb.listeners.find((l) => l.event === 'agent/pre-step').fn;
@@ -1917,6 +2082,15 @@ console.log('[8] 设置页覆盖层');
   check('设置:白名单外的字段静默丢弃(不报错)', !('unknown.field' in v2.patch) && !v2.errors.some((e) => e.includes('unknown')));
   check('设置:非对象输入不抛错', so.validateOverride(null).errors.length === 0);
   check('设置:NaN 被拒', Object.keys(so.validateOverride({ 'inject.maxChars': NaN }).patch).length === 0);
+  // 预取兜底三档是枚举,不是自由字符串:写错一个字母要当场报错,不能静默生效。
+  check('设置:预取兜底三档都被收下',
+    so.validateOverride({ 'rebuild.prefetchFallbackMode': 'raw' }).patch['rebuild.prefetchFallbackMode'] === 'raw'
+    && so.validateOverride({ 'rebuild.prefetchFallbackMode': 'wait' }).patch['rebuild.prefetchFallbackMode'] === 'wait'
+    && so.validateOverride({ 'rebuild.prefetchFallbackMode': 'skip' }).patch['rebuild.prefetchFallbackMode'] === 'skip');
+  check('设置:预取兜底的非法档位被拒',
+    !('rebuild.prefetchFallbackMode' in so.validateOverride({ 'rebuild.prefetchFallbackMode': 'blocking' }).patch));
+  check('设置:预取兜底覆盖后落到配置里',
+    so.applyOverride(plugin.Config({}), { 'rebuild.prefetchFallbackMode': 'wait' }).rebuild.prefetchFallbackMode === 'wait');
 
   // 8.2 合并:只动被覆盖的那一项,同段其它字段与入参对象都不许被改
   const baseCfg = plugin.Config({ inject: { strategy: 'replace', maxChars: 900 } });

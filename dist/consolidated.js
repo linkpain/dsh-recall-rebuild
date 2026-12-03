@@ -144,7 +144,7 @@ function lcsMatch(a, b) {
     }
     return pairs.reverse();
 }
-const EMPTY_JUDGEMENT = { score: 0, sameTemplate: false, sameFact: false };
+const EMPTY_JUDGEMENT = { score: 0, sameTemplate: false, sameFact: false, formVariant: false };
 /**
  * 判断新旧两句话的差异「长什么样」,而不只是「差多少」。
  *
@@ -164,7 +164,7 @@ export function judgeSupersede(oldText, freshText, threshold) {
         return EMPTY_JUDGEMENT;
     const score = supersedeScore(x, y);
     if (score < threshold)
-        return { score, sameTemplate: false, sameFact: false };
+        return { score, sameTemplate: false, sameFact: false, formVariant: false };
     const pairs = lcsMatch(x, y);
     const gaps = [];
     let oi = 0;
@@ -249,8 +249,11 @@ export function judgeSupersede(oldText, freshText, threshold) {
         score >= Math.max(threshold, 0.9) &&
         movedChars <= 24 &&
         !movedText.trimStart().startsWith('的');
+    // 「换了说法」不看 sameTemplate 互斥:纯虚词互换(分→有)两句既是「换了说法」,
+    // 又长得像「换了个值」,存量去重靠 containment ≥0.85 与 formOnly 两道闸兜底即可。
+    const formVariant = contained || relaxed;
     const sameFact = contained || (relaxed && !sameTemplate);
-    return { score, sameTemplate, sameFact };
+    return { score, sameTemplate, sameFact, formVariant };
 }
 /**
  * 改口判定分:字符级最长公共子序列 / 较短一方的长度。
@@ -370,8 +373,11 @@ export function findDuplicatePairs(memories, now, minContainment = 0.85) {
                 continue;
             if (containment(keep.content, other.content) < minContainment)
                 continue;
+            // 用 formVariant 而不是 sameFact:sameFact 与 sameTemplate 互斥,「分两条链路」↔
+            // 「有两条链路」这种纯虚词互换会被判成 sameTemplate=true / sameFact=false,
+            // 于是 findTwin 与 findSupersedePairs 双双跳过它,存量里就永远留着两个说法。
             const j = judgeSupersede(keep.content, other.content, 0.6);
-            if (!j.sameFact)
+            if (!j.formVariant)
                 continue;
             claimed.add(other.id);
             pairs.push([keep.id, other.id]);

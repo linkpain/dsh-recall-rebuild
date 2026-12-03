@@ -58,10 +58,15 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     hint: '每轮结束后为下一轮提前重建好回忆,命中时 0 等待。关掉后每轮都要现算。',
   },
   {
-    key: 'rebuild.prefetchFallback',
-    kind: 'boolean',
-    label: '预取未命中时补算',
-    hint: '开着:这一轮阻塞等一次重建(最多等下面那个毫秒数),保证一定有回忆。关掉:直接空一轮。',
+    key: 'rebuild.prefetchFallbackMode',
+    kind: 'enum',
+    label: '预取未命中时',
+    hint: '预取没命中本轮候选时怎么办。原文直出:0 等待,把检索到的碎片直接注入(默认);等待重建:这一轮阻塞现算,最多等下面那个毫秒数;跳过:这一轮不注入。',
+    choices: [
+      { value: 'raw', label: '原文直出(0 等待)' },
+      { value: 'wait', label: '等待重建(更连贯,但要等)' },
+      { value: 'skip', label: '跳过本轮' },
+    ],
   },
   {
     key: 'rebuild.prefetchFallbackTimeoutMs',
