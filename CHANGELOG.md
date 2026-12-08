@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+（暂无）
+
+## [0.1.35] - 2026-12-08
+
+### Fixed
+
+- **记忆源数量口径写错**:文档里一直写「17 种」而 `src/sources/registry.ts` 实际是 **18 条** `SourceSpec`(0.1.34 已改);这次补齐更细的一层 —— 走通用读取原语 `makeTextStore` 的是 **15 个源**(9 个文件源 + 6 个 SQLite 源),不是 14 个;`sourceRefreshMs` 影响的、以及「prime 之外共用 `rankDocHits` 出口」的都是 **17 个源**,不是 16 个。README 的读取说明、`sourceRefreshMs` 行、局限第 7 条、检索质量段与评测表行一并订正,`scripts/eval-recall.mjs` 里两处标签同步。核对依据:`makeTextStore(` 在 `file-sources.ts` 9 处、`kit.ts` 的 `resolveSqliteSource` 复用 6 处。
+
+## [0.1.34] - 2026-12-08
+
+识别海第三态「星云」上线,并把它的自转从「整盘刚性转」改成绕漩涡中心的**涡旋差速旋转**。
+
 ### Added
 
 - **记忆识海的第三态「星云」**。2D 画正面脑、3D 把点撑进纵深,而星云把同一批记忆摆进一颗**有密度波旋臂的星系**:四臂、可调倾角的盘面、核球里更亮的点,五万二千颗星沙铺出参考图那种「黑绒上撒亮沙」的密度。位置来自 `sea-core.js` 新增的星系几何(`placeGalaxy` → `galaxyEcc` / `galaxyTheta0` / `galaxyOrbit`),与 2D/3D 共享的 (u, v) 毫无关系,所以它**不参与 morph**,与另外两态之间只能是 480ms 交叉淡入淡出 —— 硬插值只会得到一团乱连线。
@@ -357,7 +369,11 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.34...v0.1.35
+[0.1.34]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.33...v0.1.34
+[0.1.33]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.32...v0.1.33
+[0.1.32]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.28...v0.1.29
