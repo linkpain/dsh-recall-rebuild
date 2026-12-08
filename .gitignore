@@ -24,6 +24,8 @@ preview/
 .refs/mock-*.png
 
 # 星云/识海迭代期的一次性探针与出图脚本(CDP 探针、PIL 分析),本地留档不进仓库
+.commitmsg.tmp
+.ghcred.sh
 tmp-cdp-probe*.mjs
 tmp-*.py
 tmp-*.mjs
