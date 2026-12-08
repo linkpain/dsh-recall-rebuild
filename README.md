@@ -142,7 +142,7 @@ flowchart LR
 | `enabled` | `true` | 总开关 |
 | `dataDir` | `''` | 记忆库目录;空 = `$DSH_HOME/memory` |
 | `source` | `auto` | 记忆来源。`auto` = 探测到几个就融合几个(多库 RRF 融合 + 正文去重);也可显式指定下面任一 id:见[支持的记忆源](#支持的记忆源) |
-| `sourceRefreshMs` | `60000` | 通用记忆源的重读间隔(ms)。prime 每次实时查库;其余 16 个源把条目读进内存换检索速度,靠这个间隔按需重读。`0` = 打开时读一次就定住 |
+| `sourceRefreshMs` | `60000` | 通用记忆源的重读间隔(ms)。prime 每次实时查库;其余 17 个源把条目读进内存换检索速度,靠这个间隔按需重读。`0` = 打开时读一次就定住 |
 
 ### 重建 `rebuild.`
 
@@ -266,7 +266,7 @@ flowchart LR
 | `gate` | dsh-memory-gate | SQLite | `$DSH_HOME/memory/cbdc.sqlite`,表 `claims`;读通用嗅探,过滤 `superseded`/`tombstoned` |
 | `auto-memory` | dsh-auto-memory | Markdown 单文件 | `$DSH_HOME/memory/_user/`、`$DSH_HOME/memory/--<slug>--/` 下的 `*.md` |
 
-> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:15 个源共用通用读取原语(`sqlite` / `markdown` / `json` / `jsonl`)并直接交给 `makeTextStore`;`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 17 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
+> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:15 个源共用通用读取原语(SQLite 嗅探、`markdown` / `json` / `jsonl` 三类文件)并交给 `makeTextStore`(其中 9 个是文件源、6 个是 SQLite 源);`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 17 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
 
 > 新增一个源只需在 `src/sources/registry.ts` 里加一条 `SourceSpec`,不必改配置面。用 `/recall-rebuild sources` 可以查看本机探测结果。
 
@@ -477,11 +477,11 @@ shear = SHEAR_MAX * sin(2π * t / SHEAR_PERIOD)   // SHEAR_MAX = 1.05 rad,SHEAR_
 
 剩下 12 条属**零字面重叠**(如「我这个配置跑得动 Docker 吗」对「MacBook Pro 14 寸 M2 Pro 芯片」)或需要真实语义理解(「我室友白天在家睡觉」对「夜班护士」)。字符 n-gram 已经是「自己算」的极限;再往上要么由上游插件把向量算好(见 ⑤ 的 `.vec` 边车通道),要么本插件引入嵌入模型——后者会破坏「零额外依赖」,不做。
 
-**prime 之外的 16 个源共用同一个检索出口 `rankDocHits`**:词元覆盖 / 单字覆盖 / 字符 n-gram 余弦三路候选 → RRF 融合 → 语义精排 → 时效衰减,条目自带上游稠密向量时再补一路邻居扩展。其中 14 个源(`makeTextStore`)在 v0.1.15 补齐了这三路,`palace` 与 `dsh-memory` 当时漏在外面 —— 它们各抄了一份「命中词数 × 长度归一化」打分,v0.1.15 的提升一点没吃到,而评测也只覆盖 prime 与通用源,这条脱节没有任何数字看住。现在两者改走同一出口,同一批 40 条中文 fixture 上:
+**prime 之外的 17 个源共用同一个检索出口 `rankDocHits`**:词元覆盖 / 单字覆盖 / 字符 n-gram 余弦三路候选 → RRF 融合 → 语义精排 → 时效衰减,条目自带上游稠密向量时再补一路邻居扩展。其中 15 个源(`makeTextStore`)在 v0.1.15 补齐了这三路,`palace` 与 `dsh-memory` 当时漏在外面 —— 它们各抄了一份「命中词数 × 长度归一化」打分,v0.1.15 的提升一点没吃到,而评测也只覆盖 prime 与通用源,这条脱节没有任何数字看住。现在两者改走同一出口,同一批 40 条中文 fixture 上:
 
 | 路径 | recall@5(旧打分) | recall@5(当前) | MRR@5(当前) |
 | --- | --- | --- | --- |
-| `makeTextStore`(14 个源) | 47.5% | **70.0%** | 0.625 |
+| `makeTextStore`(15 个源) | 47.5% | **70.0%** | 0.625 |
 | `palace`(Markdown) | 47.5% | **70.0%** | 0.594 |
 | `dsh-memory`(JSON) | 47.5% | **70.0%** | 0.625 |
 
@@ -545,7 +545,7 @@ shear = SHEAR_MAX * sin(2π * t / SHEAR_PERIOD)   // SHEAR_MAX = 1.05 rad,SHEAR_
 4. **幻觉受控但非零**:重建 prompt 明确禁止编造碎片外事实,但 LLM 仍有漂移概率;注入标注记忆依据 id 便于审计。需要强事实的场景可关掉重建(`rebuild.enabled=false`)——那时注入的是检索到的原文碎片,不再经过 LLM 改写。
 5. **token 消耗**:每轮召回命中即产生一次重建调用(通常百级 token),由宿主模型路由计费;巩固只在空闲且碎片达标时发生,每次几十~几百 token。
 6. **日志零成本但非自动诊断**:日志只记录事实(碎片/重建/耗时/跳过原因),不做好坏判定;用户可对比判断,或切换 `inject.strategy=append` 运行时对比。按天日志由 `observability.retainDays`(默认 30 天)兜住磁盘,只删自己命名的 `recall-YYYY-MM-DD.log`。
-7. **非 prime 源的可见性有延迟**:16 个非 prime 源把条目读进内存换检索速度,新写入的记忆最多 `sourceRefreshMs`(默认 60s)后才召回得到;重读失败或读到空时沿用旧快照(宁可旧一点,不要检索突然全空)。prime 是每次实时查库,不受此限。
+7. **非 prime 源的可见性有延迟**:17 个非 prime 源把条目读进内存换检索速度,新写入的记忆最多 `sourceRefreshMs`(默认 60s)后才召回得到;重读失败或读到空时沿用旧快照(宁可旧一点,不要检索突然全空)。prime 是每次实时查库,不受此限。
 8. **巩固层是启发式蒸馏,非底层改写**:聚类基于 2-gram 相似度(可能把近义不同词的两条碎片分到不同簇);LLM 抽象有轻幻觉风险(已在 prompt 禁止编造);dormant 只是召回降权,不会删底层库、也不会在本插件内物理删除。唤醒同样依赖字符相似度——换了说法重新提起旧事时可能唤不醒,此时用 `/recall-rebuild list --all` 找到它再 `edit` 一次即可。
 9. **改口判定是字面启发式,不是逻辑推理**:靠「字符子序列对齐后差异段的形状」判断——只有「等长单槽替换(≤6 字)」才算改口,整句是另一句的一部分(「用户的妈妈住在杭州」→「用户住在杭州」)、整块换掉(「想换工作」→「已经换到新公司了」)都不算。仍然会错的两处:①措辞差别太大时判不出覆盖,两条并存,用 `list` 找到旧的 `forget` 掉即可;②**槽位是否单值需要语义知识**——「喜欢冰美式」和「喜欢手冲咖啡」可以并存(多值槽位),「住在杭州」和「住在成都」不能(单值槽位),字面相似度给不出这个区别,目前会把前者也判成改口。这是已知边界,如实写进评测脚本的「字面不可判定」一栏。
 10. **非 prime 源与 prime 共用同一套融合方法,但底层通道仍不等价**:v0.1.15 起 `makeTextStore` 补齐了词元 / 单字覆盖 / 字符 n-gram 语义三路召回 + RRF 融合 + 语义精排,`palace` 与 `dsh-memory` 随后也并到同一个出口,同一个 40 条中文评测集上三者 `recall@5` 都是 **70.0%**(旧打分 47.5%),与 prime 持平。但结构差别仍在:prime 有 SQLite FTS5/BM25 与倒排索引,其余源是把条目读进内存后线性打分,语料上万条时检索延迟会随条数线性上升(见局限 7 的重读代价)。评测闸门 `npm run test:eval` 对 prime / 通用源 / palace / dsh-memory 四路分别卡 0.65。

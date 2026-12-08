@@ -157,7 +157,7 @@ const after = evaluate('新分词(拉丁词 + CJK 2-gram)', function (q, k) {
 });
 store.close();
 
-/* ── 通用源路径(14 个源共用 makeTextStore)───────────────────
+/* ── 通用源路径(15 个源共用 makeTextStore)───────────────────
  * 之前评测只覆盖 prime:其余源把条目读进内存、走另一套打分,
  * 改动它们时没有任何回归信号。这里用同一批 fixture 跑一遍通用源。
  * 另外 2 个非 prime 源(palace / dsh-memory)不走 makeTextStore,单列在下面。 */
@@ -175,7 +175,7 @@ const genericDocs = FIXTURE.map(function (m, i) {
   };
 });
 const genericStore = makeTextStore('eval', genericDocs, logger);
-const generic = evaluate('通用源(14 个源共用)', function (q, k) {
+const generic = evaluate('通用源(15 个源共用)', function (q, k) {
   return genericStore.search(q, k).map(function (r) { return r.id; });
 });
 
