@@ -134,7 +134,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
+        view: import("@deepseek-ai/schemastery").default<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         autoRotate: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         perspective: import("@deepseek-ai/schemastery").default<"soft" | "strong", "soft" | "strong", "defined">;
@@ -144,7 +144,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
+        view: import("@deepseek-ai/schemastery").default<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         autoRotate: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         perspective: import("@deepseek-ai/schemastery").default<"soft" | "strong", "soft" | "strong", "defined">;
@@ -281,7 +281,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
+        view: import("@deepseek-ai/schemastery").default<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         autoRotate: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         perspective: import("@deepseek-ai/schemastery").default<"soft" | "strong", "soft" | "strong", "defined">;
@@ -291,7 +291,7 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         maxNodes: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         source: import("@deepseek-ai/schemastery").default<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: import("@deepseek-ai/schemastery").default<number, number, "defined">;
-        view: import("@deepseek-ai/schemastery").default<"2d" | "3d", "2d" | "3d", "defined">;
+        view: import("@deepseek-ai/schemastery").default<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         autoRotate: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         perspective: import("@deepseek-ai/schemastery").default<"soft" | "strong", "soft" | "strong", "defined">;

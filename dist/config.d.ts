@@ -137,9 +137,10 @@ export interface SeaOptions {
     rawLinkThreshold: number;
     /**
      * 首次打开用哪种视图。2d = 平面星云(默认,和旧版完全一致);
-     * 3d = 可 360° 拖拽的立体点云。面板上仍可随时切换,并记住用户自己的选择。
+     * 3d = 可 360° 拖拽的立体点云;nebula = 有旋臂的星系(第三态)。
+     * 面板上仍可随时切换,并记住用户自己的选择。
      */
-    view: '2d' | '3d';
+    view: '2d' | '3d' | 'nebula';
     /** 3D 厚度比(厚 / 宽):0.42 扁平 / 0.60 默认 / 0.85 饱满。 */
     depth: number;
     /** 3D 闲置自转;默认关闭(静置画面更适合长时间挂在后台)。 */
@@ -420,7 +421,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxNodes: Schema<number, number, "defined">;
         source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
-        view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
+        view: Schema<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: Schema<number, number, "defined">;
         autoRotate: Schema<boolean, boolean, "defined">;
         perspective: Schema<"soft" | "strong", "soft" | "strong", "defined">;
@@ -430,7 +431,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxNodes: Schema<number, number, "defined">;
         source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
-        view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
+        view: Schema<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: Schema<number, number, "defined">;
         autoRotate: Schema<boolean, boolean, "defined">;
         perspective: Schema<"soft" | "strong", "soft" | "strong", "defined">;
@@ -567,7 +568,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxNodes: Schema<number, number, "defined">;
         source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
-        view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
+        view: Schema<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: Schema<number, number, "defined">;
         autoRotate: Schema<boolean, boolean, "defined">;
         perspective: Schema<"soft" | "strong", "soft" | "strong", "defined">;
@@ -577,7 +578,7 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         maxNodes: Schema<number, number, "defined">;
         source: Schema<"raw" | "consolidated", "raw" | "consolidated", "defined">;
         rawLinkThreshold: Schema<number, number, "defined">;
-        view: Schema<"2d" | "3d", "2d" | "3d", "defined">;
+        view: Schema<"2d" | "3d" | "nebula", "2d" | "3d" | "nebula", "defined">;
         depth: Schema<number, number, "defined">;
         autoRotate: Schema<boolean, boolean, "defined">;
         perspective: Schema<"soft" | "strong", "soft" | "strong", "defined">;

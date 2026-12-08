@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><title>sea harness galaxy</title>
+<style>
+html,body{margin:0;height:100%;background:#03050b;overflow:hidden;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+#sea{display:block;width:100%;height:100%}
+.card{position:absolute;max-width:300px;padding:11px 13px;border-radius:9px;background:rgba(11,18,31,.94);
+border:1px solid rgba(120,160,210,.24);color:#d5e5f7;font:12.5px/1.55 -apple-system,"Segoe UI",sans-serif;opacity:0;pointer-events:none}
+.card.on{opacity:1}
+#hud{position:absolute;left:20px;top:16px;color:#9fb6d2;font-size:12px;line-height:1.7;pointer-events:none}
+#hud b{color:#dceaff}
+</style></head>
+<body><canvas id="sea"></canvas><div class="card" id="card"></div><div id="hud"></div>
+<script type="module">
+import { SeaViewNebula } from './sea-view-nebula.js';
+
+const Q = new URLSearchParams(location.search);
+const COUNT = Number(Q.get('n') ?? 325);
+const YAW = Q.get('yaw');
+const TILT = Q.get('tilt');
+const DIST = Q.get('dist');
+const AUTO = Q.get('auto');
+
+const TYPES = ['stable-fact','preference','pattern','mood','stable-fact','preference'];
+const nodes = Array.from({ length: COUNT }, (_, i) => ({
+  id: 'm' + i,
+  type: TYPES[i % TYPES.length],
+  content: '记忆条目 #' + i + ' 的内容预览,用来测试悬停卡片与搜索',
+  confidence: 0.35 + (i % 40) / 80,
+  status: 'active',
+  createdAt: 1760000000000 + i * 3600000,
+}));
+// 造一个稀疏图:每个点连前后各一个,再随机跨接,近似真实联想密度
+const links = [];
+for (let i = 1; i < nodes.length; i += 1) links.push({ source: nodes[i].id, target: nodes[i - 1].id, weight: 0.4 });
+let seed = 7;
+const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+for (let k = 0; k < COUNT * 1.4; k += 1) {
+  const a = Math.floor(rnd() * COUNT);
+  const b = Math.min(COUNT - 1, Math.max(0, a + Math.floor((rnd() - 0.5) * 40)));
+  if (a !== b) links.push({ source: nodes[a].id, target: nodes[b].id, weight: 0.15 + rnd() * 0.85 });
+}
+
+const canvas = document.getElementById('sea');
+const card = document.getElementById('card');
+const hud = document.getElementById('hud');
+const onHover = (n, x, y) => {
+  if (!n) { card.classList.remove('on'); return; }
+  card.textContent = n.content;
+  card.style.left = (x + 16) + 'px';
+  card.style.top = (y + 16) + 'px';
+  card.classList.add('on');
+};
+
+const view = new SeaViewNebula(canvas, { onHover });
+if (YAW != null) view.yaw = Number(YAW);
+if (TILT != null) view.setCamera(view.yaw, Number(TILT));
+if (DIST != null) view.setZoom(Number(DIST));
+if (AUTO === '0') view.setAutoRotate(false);
+view.setData(nodes, links);
+// 截图模式:headless 下 rAF 不推进,直接同步画几帧再停
+if (Q.get('still') === '1') {
+  view.resize();
+  for (let i = 0; i < 4; i += 1) view._frame();
+} else {
+  view.start();
+}
+// 性能模式:量「重建静态层」一次要多久(拖动/滚轮时每帧都会重烘)
+// 矩阵复投影校验:hspin/vspin 在**烘完之后**改相机,这张图走的是「不重烘、
+// 直接给已烘位图乘矩阵」的分支。同一角度再开一次不带 spin 的页面做对照,
+// 两张应当重合;不重合就是 2×2 矩阵推错了。
+if (Q.get('hspin') != null) { view.yaw += Number(Q.get('hspin')); view.dirty = false; view._frame(); }
+if (Q.get('vspin') != null) { view.tilt += Number(Q.get('vspin')); view.dirty = false; view._frame(); }
+// 拖动帧成本:先烘一次,然后每帧只改一点 yaw(走矩阵分支,不重烘)。
+if (Q.get('drag') === '1') {
+  view.dirty = true; view._frame();
+  const t0 = performance.now();
+  for (let i = 0; i < 10; i++) { view.yaw += 0.012; view._frame(); }
+  document.title = 'DRAG frame=' + ((performance.now() - t0) / 10).toFixed(1) + 'ms';
+}
+// 拖拽期烘焙成本:对比「跳过星尘+暗尘带」与「全量」两条路径。
+// 拖动时角度一变就要重烘(skew),所以这两条路径的耗时差直接决定拖动手感。
+if (Q.get('dgbuild') === '1') {
+  view.dragging = true;
+  view.dirty = true;
+  const a0 = performance.now();
+  view._buildStatic();
+  const tFast = performance.now() - a0;
+  view.dragging = false;
+  view.dirty = true;
+  const b0 = performance.now();
+  view._buildStatic();
+  const tFull = performance.now() - b0;
+  document.title = 'DGBUILD fast=' + tFast.toFixed(1) + 'ms full=' + tFull.toFixed(1) + 'ms';
+}
+// 重烘计数:自动旋转 60 帧,数 _buildStatic 被调了几次。相机若还驱动重烘,
+// 这里会是 3~8 次(每 0.34 弧度撞一次 skew);修好后应当**永远是 0**。
+if (Q.get('countbuild') === '1') {
+  const orig = view._buildStatic.bind(view);
+  let n = 0;
+  view._buildStatic = () => { n += 1; orig(); };
+  view.dirty = true;
+  view._frame();
+  const before = n;
+  const y0 = view.yaw;
+  for (let i = 0; i < 60; i += 1) view._frame();
+  document.title = 'COUNTBUILD rebake=' + (n - before) + ' dyaw=' + (view.yaw - y0).toFixed(3)
+    + ' nodes=' + view.nodes.filter((x) => Math.abs(x.x) > 0.5).length;
+}
+if (Q.get('perf') === '1') {
+  const t0 = performance.now();
+  view.dirty = true;
+  view._buildStatic();
+  const tBuild = performance.now() - t0;
+  view.dirty = true;
+  const t1 = performance.now();
+  for (let i = 0; i < 10; i += 1) view._frame();
+  const tFrame = (performance.now() - t1) / 10;
+  document.title = 'PERF build=' + tBuild.toFixed(1) + 'ms frame=' + tFrame.toFixed(1) + 'ms';
+}
+
+// 方向探针:同一个点在 yaw 0 与 yaw +0.2 下的屏幕位移。
+// dx>0/dy>0 是「右下方」—— 屏幕 y 向下,所以 dy>0 表示该点**顺时针**下行。
+// 频闪模式:先按自转逻辑跑到第 N 帧再画,用来拍「同一个亮点在屏幕上走到哪」的对比图。
+if (Q.get('frames') != null) {
+  view.autoRotate = true;
+  const n = Number(Q.get('frames'));
+  for (let i = 0; i < n; i += 1) view._frame();
+}
+
+// 拖拽探针:模拟鼠标向右拖 100px,看盘顶部的点在屏幕上跟着往右(跟手)还是往左(反手)。
+if (Q.get('grabprobe') === '1') {
+  view.yaw = 0; view._syncNodes();
+  const top = view.nodes.reduce((b, n) => (n.y < b.y ? n : b), view.nodes[0]);
+  const x0 = top.x, y0 = top.y;
+  view.dragging = true;
+  view._downX = 0; view._downY = 0; view._downTilt = view.tilt; view._downYaw = view.yaw;
+  view._handleMove({ clientX: 100, clientY: 0 });
+  view.dragging = false;
+  view._syncNodes();
+  const dx = top.x - x0;
+  document.title = 'GRAB dx=' + dx.toFixed(1) + ' (' + (dx > 0 ? 'FOLLOWS-HAND' : 'OPPOSES-HAND') + ')';
+}
+
+// 方向探针:让**自转逻辑本身**跑 120 帧,看盘右侧的点在屏幕上往上还是往下走。
+// 屏幕 y 向下 ⇒ 该点 y 变大 = 顺时针,变小 = 逆时针。
+if (Q.get('dirprobe') === '1') {
+  view.autoRotate = true;
+  view.yaw = 0; view._syncNodes();
+  const right = view.nodes.reduce((b, n) => (n.x > b.x ? n : b), view.nodes[0]);
+  const ops = view.nodes.indexOf(right);
+  const y0 = right.y, x0 = right.x;
+  for (let i = 0; i < 120; i++) view._frame();
+  const dy = right.y - y0, dx = right.x - x0;
+  document.title = 'DIR dyaw=' + (view.yaw).toFixed(3) + ' theta=' + (right.theta).toFixed(3)
+    + ' r=' + right.r.toFixed(2) + ' dx=' + dx.toFixed(1) + ' dy=' + dy.toFixed(1)
+    + ' | ' + (dy > 0 ? 'CLOCKWISE' : 'COUNTERCLOCKWISE');
+}
+
+const paint = () => {
+  hud.innerHTML = '<b>' + COUNT + ' 点 · ' + links.length + ' 边</b> · yaw '
+    + (view.yaw * 180 / Math.PI).toFixed(0) + '° · tilt '
+    + (view.tilt * 180 / Math.PI).toFixed(0) + '° · dist ' + view.dist.toFixed(2);
+};
+paint();
+setInterval(paint, 300);
+window.__view = view;
+</script></body></html>

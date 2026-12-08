@@ -143,9 +143,10 @@ export interface SeaOptions {
   rawLinkThreshold: number;
   /**
    * 首次打开用哪种视图。2d = 平面星云(默认,和旧版完全一致);
-   * 3d = 可 360° 拖拽的立体点云。面板上仍可随时切换,并记住用户自己的选择。
+   * 3d = 可 360° 拖拽的立体点云;nebula = 有旋臂的星系(第三态)。
+   * 面板上仍可随时切换,并记住用户自己的选择。
    */
-  view: '2d' | '3d';
+  view: '2d' | '3d' | 'nebula';
   /** 3D 厚度比(厚 / 宽):0.42 扁平 / 0.60 默认 / 0.85 饱满。 */
   depth: number;
   /** 3D 闲置自转;默认关闭(静置画面更适合长时间挂在后台)。 */
@@ -394,7 +395,8 @@ export const recallRebuildSchema = Schema.object({
     source: Schema.union(['consolidated', 'raw']).default('raw'),
     rawLinkThreshold: Schema.number().min(0).max(0.9).default(0.12),
     // 默认 2D:老用户升级后打开还是那张图,3D 是要主动点的。
-    view: Schema.union(['2d', '3d']).default('2d'),
+    // nebula 是第三态,同样受用户切换与记忆覆盖:这里只是「第一次打开」的默认。
+    view: Schema.union(['2d', '3d', 'nebula']).default('2d'),
     depth: Schema.number().min(0.3).max(0.9).default(0.6),
     autoRotate: Schema.boolean().default(false),
     perspective: Schema.union(['soft', 'strong']).default('soft'),

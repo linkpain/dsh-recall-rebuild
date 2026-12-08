@@ -356,7 +356,7 @@ export interface SeaWebOptions {
   /** 原始层连边阈值(字符 n-gram 余弦);越小线越密。 */
   rawLinkThreshold: number;
   /** 首次打开的视图(面板只在用户没手动切过时跟随)。 */
-  view?: '2d' | '3d';
+  view?: '2d' | '3d' | 'nebula';
   /** 3D 厚度比。 */
   depth?: number;
   /** 3D 闲置自转。 */
@@ -592,7 +592,7 @@ function seaPayload(
     source: string;
     storeLabel: string;
     /** 首次打开的视图(面板只在用户没手动切过时跟随)。 */
-    view: '2d' | '3d';
+    view: '2d' | '3d' | 'nebula';
     /** 3D 几何与相机默认值。 */
     depth: number;
     autoRotate: boolean;

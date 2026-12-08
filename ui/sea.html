@@ -12,6 +12,10 @@
   #sea { display: block; width: 100%; height: 100%; }
   #sea3d { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
   #sea3d[hidden] { display: none; }
+  /* 星云是第三态:和 3D 一样是覆盖层,但它自带整套投影(盘面 + 密度波),
+     和 2D/3D 共享的 (u,v) 不是一回事,所以只能交叉淡入淡出,不参与 morph。 */
+  #seaNebula { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  #seaNebula[hidden] { display: none; }
   .hud { position: absolute; pointer-events: none; color: #cfe0f5; }
   .title { top: 20px; left: 24px; }
   .title h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.14em; color: #e6f1ff; }
@@ -32,23 +36,30 @@
     border-radius: 5px; font-size: 10.5px; padding: 3px 8px; cursor: pointer; display: none; }
   .mode .reset:hover { border-color: rgba(160,200,245,0.5); color: #e2f0ff; }
   body.mode-3d .mode .reset { display: inline-block; }
+  body.mode-nebula .mode .reset { display: inline-block; }
   .mode .gear { background: none; border: 1px solid rgba(120,160,210,0.25); color: #a9c2dd;
     border-radius: 5px; font-size: 10.5px; padding: 3px 7px; cursor: pointer; display: none;
     line-height: 1.2; }
   .mode .gear:hover, .mode .gear.on { border-color: rgba(160,200,245,0.5); color: #e2f0ff; }
-  body.mode-3d .mode .gear { display: inline-block; }
-  /* 3D 参数浮层:挂在模式按钮下方,只在 3D 模式出现(2D 没有厚度/透视可言)。 */
+  body.mode-3d .mode .gear,
+  body.mode-nebula .mode .gear { display: inline-block; }
+  /* 造形参数浮层:挂在模式按钮下方。3D 与星云各自显示自己那几行
+     (2D 没有厚度、透视、倾角可言,所以齿轮只在 3D / 星云两态出现)。 */
   .opts { top: 44px; left: 118px; pointer-events: auto; display: none; flex-direction: column;
     gap: 7px; padding: 10px 12px; border-radius: 8px; background: rgba(11,18,31,0.94);
     border: 1px solid rgba(120,160,210,0.24); box-shadow: 0 12px 34px rgba(0,0,0,0.6); }
   .opts.on { display: flex; }
   .opts .row { display: flex; align-items: center; gap: 9px; font-size: 10.5px; }
+  .opts .row[hidden] { display: none; }
   .opts .row > b { font-weight: 400; width: 52px; color: #93aac7; letter-spacing: 0.04em; }
   .opts .seg { display: flex; border: 1px solid rgba(120,160,210,0.22); border-radius: 5px; overflow: hidden; }
   .opts .seg button { background: rgba(14,22,38,0.72); border: 0; color: #7d93b3; font-size: 10px;
     padding: 3px 8px; cursor: pointer; letter-spacing: 0.03em; transition: color .16s, background .16s; }
   .opts .seg button:hover { color: #cfe0f5; }
   .opts .seg button.on { background: rgba(90,140,200,0.28); color: #eaf3ff; }
+  .opts .row.build { margin-top: 2px; }
+  .opts .row.build > b { color: #6d819c; }
+  .opts .row.build > span { color: #7d93b3; font-size: 10px; letter-spacing: 0.04em; }
   .search { top: 18px; right: 24px; pointer-events: auto; }
   .search input { width: 190px; padding: 7px 11px; font-size: 12px; color: #dceaff;
     background: rgba(14,22,38,0.72); border: 1px solid rgba(120,160,210,0.22);
@@ -100,29 +111,38 @@
 <body>
 <canvas id="sea"></canvas>
 <canvas id="sea3d" hidden></canvas>
+<canvas id="seaNebula" hidden></canvas>
 <div class="hud title"><h1>记忆识海</h1><p id="sub">正在读取…</p></div>
 <div class="hud mode" id="mode">
   <div class="seg">
     <button type="button" data-view="2d" class="on">2D</button>
     <button type="button" data-view="3d">3D</button>
+    <button type="button" data-view="nebula">星云</button>
   </div>
   <button type="button" class="reset" id="resetView">回正</button>
-  <button type="button" class="gear" id="optToggle" title="3D 参数" aria-label="3D 参数">⚙</button>
+  <button type="button" class="gear" id="optToggle" title="显示参数" aria-label="显示参数">⚙</button>
 </div>
 <div class="hud opts" id="opts">
-  <div class="row"><b>大脑厚度</b><div class="seg" data-opt="depth">
+  <div class="row" data-row="depth"><b>大脑厚度</b><div class="seg" data-opt="depth">
     <button type="button" data-val="0.42">0.42</button>
     <button type="button" data-val="0.6">0.60</button>
     <button type="button" data-val="0.85">0.85</button>
   </div></div>
-  <div class="row"><b>闲置自转</b><div class="seg" data-opt="rotate">
+  <div class="row" data-row="spin"><b>旋转方向</b><div class="seg" data-opt="spin">
+    <button type="button" data-val="ccw">↺ 逆时针</button>
+    <button type="button" data-val="cw">↻ 顺时针</button>
+  </div></div>
+  <div class="row" data-row="autoRotate"><b>闲置自转</b><div class="seg" data-opt="rotate">
     <button type="button" data-val="off">关</button>
     <button type="button" data-val="on">开</button>
   </div></div>
-  <div class="row"><b>透视强度</b><div class="seg" data-opt="persp">
+  <div class="row" data-row="persp"><b>透视强度</b><div class="seg" data-opt="persp">
     <button type="button" data-val="soft">温和</button>
     <button type="button" data-val="strong">强烈</button>
   </div></div>
+  <!-- 建置戳:确认这个标签页跑的是哪一版渲染代码。旧标签页会一直跑内存里的旧模块,
+       看不到这行字就是没加载到新代码 —— 先硬刷新(Ctrl+Shift+R),别急着报 bug。 -->
+  <div class="row build" id="buildStamp" hidden><b>版本</b><span>-</span></div>
 </div>
 <div class="hud switch" id="switch">
   <button type="button" data-source="consolidated">巩固记忆</button>

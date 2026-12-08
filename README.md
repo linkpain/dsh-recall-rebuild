@@ -13,7 +13,7 @@
 
 1. **回忆的重建**:检索到的碎片交给 LLM,按当前对话现场重建成带语境与情绪的回忆片段再注入;
 2. **记忆的沉淀**:空闲时把碎片聚类、抽象成稳定记忆,连成联想图,低频的降权而不是删除(睡眠巩固);
-3. **记忆的可见**:侧边栏「记忆识海」把长期记忆画成一颗会随数据长大的大脑,2D / 3D 双视角。
+3. **记忆的可见**:侧边栏「记忆识海」把长期记忆画成一颗会随数据长大的大脑,2D / 3D / 星云三视角。
 
 ---
 
@@ -49,7 +49,7 @@
 **存储(只读)**
 
 - **只读增强,零污染**:以 `readOnly` 打开现有记忆库,不重写捕获管线、不写任何数据,装/卸都不影响原插件;
-- **17 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
+- **18 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
 - **IM 用户级命名空间隔离**:QQ/微信 多人共用角色时,解析桥接插件注入的 `<dsh_im_source>` sender 信息,把记忆按用户隔离——A 的记忆不会注入给 B;同一人跨会话共享。归属索引写在插件自己的目录,仍不碰底层库;
 - **与生态共存不错位**:注入消息 `source.kind='plugin:recall-rebuild'`,不会被 prime-memory 当作新用户消息再次捕获/蒸馏;
 - **零额外运行时依赖**:Node 22+ 内置 `node:sqlite` 读库,安装即用。
@@ -63,7 +63,7 @@
 
 **可见**
 
-- **记忆识海可视化**:侧边栏面板把记忆画成深空点云——点是记忆、线是联想;节点越多边缘越密,几百条之后自己长成一颗大脑。**2D / 3D 双视角**、**原始 / 巩固双数据源**、时间轴回放、搜索高亮、悬停卡片;
+- **记忆识海可视化**:侧边栏面板把记忆画成深空点云——点是记忆、线是联想;节点越多边缘越密,几百条之后自己长成一颗大脑。**2D / 3D / 星云三视角**(星云是四臂星系,按半径分 32 环**差速旋转**——盘心比盘边快 1.75 倍,像漩涡而不是整张图在转)、**原始 / 巩固双数据源**、时间轴回放、搜索高亮、悬停卡片;
 - **重建质量可观测**:每轮写一条 JSONL 审计日志,「原始检索碎片 ↔ 重建后片段」同屏对比 + 注入方式/耗时/跳过原因,零额外注入、零 token 成本;
 - **设置页直接改开关**:DSH 设置里多一页「回忆重建」,14 个常用开关可点、可拖数字、可回滚;改动写进插件自己的覆盖层,重启后生效——不用去翻 `cordis.yml`。
 
@@ -77,7 +77,7 @@
 
 - DeepSeek Harness `>=0.1.0-rc.2 <0.3.0-0`(0.1.x / 0.2.x 全系列,含 rc / alpha);
 - Node ≥ 22.5(需要内置 `node:sqlite`);
-- 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 17 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
+- 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 18 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
 
 ```bash
 dsh plugin --profile <你的配置文件名> add dsh-recall-rebuild
@@ -233,17 +233,17 @@ flowchart LR
 | `maxNodes` | `1200` | 最多渲染多少个节点(超出时按 `keepScore` 淘汰**置信度低 × 命中少 × 更老**的那些,不再单纯丢最老的)。实测 900 条以内 2D 稳定 60fps;再多靠 3D 的按帧降级兜底(先减边、再只画点) |
 | `source` | `raw` | 默认数据源:`raw` = 底层记忆库(开箱即见),`consolidated` = 巩固后的稳定条目 |
 | `rawLinkThreshold` | `0.12` | 原始层连边阈值:两条记忆的字符 n-gram 余弦超过它才连线(越低线越密) |
-| `view` | `2d` | 默认视角:`2d` = 正面脑图,`3d` = 可 360° 拖动的立体点云。**面板里切过之后以本地记忆为准** |
+| `view` | `2d` | 默认视角:`2d` = 正面脑图,`3d` = 可 360° 拖动的立体点云,`nebula` = 星系盘(四臂旋涡、按半径差速旋转)。**面板里切过之后以本地记忆为准** |
 | `depth` | `0.6` | 3D 脑「厚度」(厚/宽比,0.3–0.9):0.42 扁平、0.60 接近真实比例、0.85 偏厚 |
 | `perspective` | `soft` | 3D 透视强度:`soft` = 温和(近似正交,形状稳),`strong` = 强烈(近大远小明显) |
 | `fissure` | `true` | 3D 是否留**纵向裂**(左右半球之间的缝);`false` 时点会连成实心椭球 |
-| `autoRotate` | `false` | 3D 闲置时是否缓慢自转(≈6°/s);默认静置,拖过才动 |
+| `autoRotate` | `false` | 3D 闲置时是否缓慢自转(≈6°/s);默认静置,拖过才动。星云自转与方向**不读这一项**,它自己记在 `sea.optsNebula` |
 
 > `sea.*` 只是**首次打开时的默认值**。用户在面板里动过(切模式、改厚度、转相机)之后,以浏览器 localStorage 为准,不再被配置覆盖——配置是"出厂设置",不是"强制设置"。
 
 ## 支持的记忆源
 
-`source: auto` 会探测下表的全部 17 个源,命中几个就打开几个并做 **RRF 融合**(每路取 `max(limit*3, 12)` 条参与融合),再按正文前 120 字归一化去重——同时装两三个记忆插件也不会互相遮蔽。也可以用 `source: <id>` 只读其中一个。
+`source: auto` 会探测下表的全部 18 个源,命中几个就打开几个并做 **RRF 融合**(每路取 `max(limit*3, 12)` 条参与融合),再按正文前 120 字归一化去重——同时装两三个记忆插件也不会互相遮蔽。也可以用 `source: <id>` 只读其中一个。
 
 | id | 对应插件 | 存储形态 | 探测路径 |
 | --- | --- | --- | --- |
@@ -300,7 +300,7 @@ flowchart LR
 | `/recall-rebuild edit <id> <新内容>` | 修正一条记忆的内容;改完即抬置信度并回到 `active`,改口能真的救回一条将遗忘的记忆 |
 | `/recall-rebuild forget <id>` | 主动删除一条记忆及其联想边(显式操作,不写底层库) |
 | `/recall-rebuild normalize` | 按真实证据重算全部记忆的置信度与命中次数(见下方「数据迁移」);自动迁移只在版本落后时跑一次,这是手动兜底 |
-| `/recall-rebuild sources` | 列出 17 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
+| `/recall-rebuild sources` | 列出 18 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
 | `/recall-rebuild help` | 显示用法 |
 
 命令的可见范围与召回隔离是同一套规则:能识别 IM 用户时只能查看/修改「该用户 + 无主共享」的记忆;桌面会话或 `--all` 时不受限。命令名冲突时用 `commands.name` 改名。
@@ -326,7 +326,7 @@ flowchart LR
 
 ### 2D / 3D:两种看法,同一份数据
 
-标题右侧是 `[2D | 3D | 回正]` 三个按钮,3D 模式下再多一个 `⚙`(参数)。
+标题右侧是 `[2D | 3D | 星云 | 回正]` 一组按钮;3D 与星云模式下再多一个 `⚙`(参数) —— 2D 没有厚度、透视、自转可言,齿轮不出现。
 
 **2D** 是正面视角:一眼看清形状与分布,拖拽浮层、悬停卡片、搜索高亮、时间轴回放全都在这一层。**3D** 把同一批点沿纵深撑开成一颗真的球状点云:
 
@@ -337,7 +337,7 @@ flowchart LR
 | 双击 / 点「回正」 | 回到默认视角(−27°, 12°) |
 | `⚙` | 展开 3D 参数浮层 |
 
-切换不是硬切:点会**平滑地飞进纵深**(500ms 缓动),3D 画布同时淡入;切回 2D 反向再来一遍。**上次用的模式与相机角度会记住**(localStorage 的 `sea.mode` / `sea.cam3d` / `sea.opts3d`),下次打开还是那个视角。
+切换不是硬切:点会**平滑地飞进纵深**(500ms 缓动),3D 画布同时淡入;切回 2D 反向再来一遍。**上次用的模式与相机角度会记住**(localStorage 的 `sea.mode` / `sea.cam3d` / `sea.opts3d`),下次打开还是那个视角。星云同理,用自己的 `sea.camNebula` 与 `sea.optsNebula`。
 
 **关键约束:2D 一个像素都没改。** 3D 复用 2D 的同一套拒绝采样来决定 (u, v),只额外算一个 z,所以两种模式下每个点的平面位置**逐位相同**(verify 里 `uvMismatch 0` 守的就是这条)。`morph=0` 时 3D 渲染器画出来的就是 2D 那一帧。
 
@@ -348,6 +348,57 @@ flowchart LR
 | **大脑厚度** | 0.42 / **0.60** / 0.85 | 厚/宽比。0.42 扁平(像俯视图),0.60 接近真实比例,0.85 偏厚(像一颗饱满的球) |
 | **闲置自转** | **关** / 开 | 开启后约 6°/s 缓慢自转;一旦手动拖动就自动关掉(否则会跟你抢方向) |
 | **透视强度** | **温和** / 强烈 | 温和 = 视距 5.0,近似正交、形状稳;强烈 = 视距 1.8,近大远小明显 |
+### 星云:第三种看法,同一批记忆
+
+分段按钮是 `[2D | 3D | 星云]`,星云态同样有「回正」。
+
+星云不是另外两种投影的变体 —— 它把同一批记忆摆进一颗**有密度波旋臂的星系**:四臂、可调倾角的盘面、核球里更亮的那些点。位置来自 `sea-core.js` 新增的星系几何(`placeGalaxy` → `galaxyEcc` / `galaxyTheta0` / `galaxyOrbit`),与 2D/3D 共享的 (u, v) 毫无关系,所以它**不参与 morph**,与另外两态之间只能是 480ms 的交叉淡入淡出。
+
+![记忆识海 · 星云态](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-nebula.png)
+
+*星云态实拍(1384×805):四臂旋臂、亮的核球、边缘的星沙;点绕漩涡中心逆时针走,内圈比外圈快。*
+
+| 操作 | 效果 |
+| --- | --- |
+| 按住拖动 | 绕盘轴转向 + 改倾角(带惯性,松手继续滑一小段;方向和 3D 一致) |
+| 滚轮 | 拉近 / 推远(视距 1.5–6.5) |
+| 旋转方向 | `⚙` 里 ↺ 逆时针(**默认**)/ ↻ 顺时针。反了就点一下,不用改代码 |
+| 闲置自转 | **开**(默认)/ 关,在 `⚙` 里切;开着约 4.6°/s,拖动期间暂停、松手继续 |
+| 点「回正」 | 回到默认视角(倾角 72°) |
+| `?view=nebula&nebYaw=109&nebTilt=52&nebDist=3.0` | 直接进星云态并指定视角(**角度用「度」**) |
+
+相机记在 `sea.camNebula`(和 3D 的 `sea.cam3d` 分开),下次打开还是那个角度;`⚙` 里只有「旋转方向」和「闲置自转」两行(星云没有厚度和透视),自转默认**开**、方向默认**逆时针**(`spin = -1`),改过都记住 —— 存在 `sea.optsNebula`,与 3D 的 `sea.opts3d` 互不覆盖(`?view=nebula&nebRotate=off&nebSpin=cw` 可直接指定)。
+
+**转向分两件事,别混。** 「未拖动时朝哪转」是**观感问题**,而且是**可以量出来的**:视野俯视、屏幕 y 向下,`yaw` **减小**时盘右缘的点在屏幕上**往上走**,俯视看就是**逆时针** —— 所以默认 `spin = -1`。这个符号用两路独立实测校准过(外围节点的屏幕极角差、两张静帧的极坐标互相关,后者先用 PIL `rotate(-3)` 校准过正负号),别凭直觉改,直觉正好是反的。「拖动时怎么跟手」是**手感问题**:抓住盘面往右拖,盘的顶部就该跟着往右走,所以是 `this.yaw = downYaw + dx * SENS`(加号),松手后的惯性必须与之一致,否则会先折返一下再顺着转。两组符号里任何一个写反,肉眼看到的就是「整颗星系在倒着转」或者「一松手就抽一下」。
+
+注意星云的 `yaw` 与 3D 的 `yaw` 语义不同:3D 的 `yaw` 是**相机方位角**(转相机),星云的 `yaw` 是**直接加在盘面每个点上的**(转物体),两者天然差一个负号 —— 所以 `sea-view3d.js:647` 拖拽是减号,星云这里是加号,手感其实一样。
+
+### 它得像漩涡,不能像一张照片在转
+
+星盘里每一环的角速度**不一样**才像星系。如果整张盘共用一个转角,哪怕转得再顺,眼睛看到的也是「一张照片在转」—— 近核心的臂和边缘的臂永远保持同一个夹角,那在真实星系里不存在。
+
+所以静态层不是按当前相机烘的,而是**按盘面坐标**(正面、`yaw = 0`、`tilt = 0`)烘一次:远景星场、盘晕、星尘、五万二千颗星沙、核球,画在同一个盘面坐标系里。每帧再把这张层切成 **32 个同心环**,从外往内,每环用**自己的角**贴回去:
+
+```js
+ang = -shear * omegaRel(r)      // omegaRel(r) = 0.75 * (1 - r),r > 1 时为 0
+```
+
+即盘心比盘边快 **1.75 倍**,再往外单调降到 0(盘外圈不额外拧,否则外缘会甩出一道亮边)。`VORTEX_GAIN = 0.75`,`RINGS = 32` —— 32 环时相邻环的角差约 1–3°,落在星沙的颗粒尺度以下,看不出接缝;环再少(24)差 2–3° 就会有阶梯感。
+
+**为什么剪切必须有界。** 一开始按「转子角 × omegaRel」无界累加,跑了 100 秒左右旋臂就被拧成均匀的一团毛球,星系观感彻底消失(这是这套实现最容易踩的坑)。改成**呼吸式剪切**:
+
+```js
+shear = SHEAR_MAX * sin(2π * t / SHEAR_PERIOD)   // SHEAR_MAX = 1.05 rad,SHEAR_PERIOD = 78 秒
+```
+
+剪切在 ±1.05 rad 之间来回,周期 78 秒:臂先慢慢拧紧,再慢慢松开,永远处在「有序的螺旋」这个区间里。它不是匀速,但单帧的角速度变化只有零点几度,看不出来;而不加这个上限,一定会糊。
+
+**整盘的公转与环内的剪切是两件事**,分开算:`yaw` 管整盘公转(逆时针、4.6°/s、按 `dt` 积分,所以 60/120/144Hz 下角速度一致),`shear` 只管环与环之间的差速。记忆星与连线的位置每帧用同一个公式重算(`_nodeTheta`),闪烁的星沙也一样 —— 否则它们会相对盘面滑动,一眼就能看出是两层东西贴在一起。
+
+代价是每帧 32 次 `clip` + `drawImage`(而不是一次)。1400×900 实测:每帧中位 **5.8ms**、p99 **12.4ms**,60fps 的 16.7ms 预算内;**稳态没有长帧**,也没有「抽一下」—— 重烘只在数据、尺寸、悬停高亮这类**内容**变化时发生(600 点实测:硬件加速约 56ms,软件渲染的 headless 约 123ms),滚轮缩放和转视角都不重烘。节点屏幕坐标每帧按当前相机重算,所以旋转之后悬停命中仍然精确。
+
+> 试过但没用的方案:按半径给整张位图做非均匀缩放(不是旋转,是拉伸,看到的是一团橡皮);逐粒子在 CPU 上算差速(五万点 × 每帧投影,掉到 7fps);只把连线与节点差速、星沙不动(盘和点会分离)。分环贴回是唯一在 Canvas 2D 里又能保住 5ms 又能真的差速的做法。
+
 
 三项都即时生效并落盘。**配置里的 `sea.depth` / `sea.autoRotate` / `sea.perspective` 只是首次打开时的出厂值**——你在面板里动过之后以浏览器为准。
 
@@ -358,7 +409,7 @@ flowchart LR
 - **零记忆时留一个很淡的虚线框架**,像一张还没开始填的蓝图;到 140 条左右框架完全消失(3D 下框架还会随视角淡出,正面才看得见);
 - **可以问它**:搜索框按内容过滤,悬停看记忆卡片,底部时间轴能回放「这颗大脑是怎么长出来的」。
 
-技术上刻意做到**零依赖、零构建**:Canvas 2D + 四个 ES 模块(`sea-core.js` 几何、`sea-view.js` 2D、`sea-view3d.js` 3D、`sea-app.js` 接线),900 条以内 2D 稳定 60fps;连线计算是扁平化稀疏余弦(实测 360 条 518ms → 56ms、1200 条 8033ms → 345ms,边集与边权逐条一致);3D 模式下按帧耗时自动降级(连续 12 帧均值超 22ms 就先减边到最强 600 条、再只画点)。面板是一个同源 iframe,指向宿主注册的 `/recall-rebuild/sea/`;宿主侧只做静态文件与一个 JSON 数据端点,带完整的信任 fence(只认本机回环 / 部署声明的可信域,拒绝跨站),整层只读。
+技术上刻意做到**零依赖、零构建**:Canvas 2D + 五个 ES 模块(`sea-core.js` 几何、`sea-view.js` 2D、`sea-view3d.js` 3D、`sea-view-nebula.js` 星云、`sea-app.js` 接线),900 条以内 2D 稳定 60fps;连线计算是扁平化稀疏余弦(实测 360 条 518ms → 56ms、1200 条 8033ms → 345ms,边集与边权逐条一致);3D 模式下按帧耗时自动降级(连续 12 帧均值超 22ms 就先减边到最强 600 条、再只画点)。面板是一个同源 iframe,指向宿主注册的 `/recall-rebuild/sea/`;宿主侧只做静态文件与一个 JSON 数据端点,带完整的信任 fence(只认本机回环 / 部署声明的可信域,拒绝跨站),整层只读。
 
 > 装插件后需要**完全退出并重开 DSH 桌面端**面板才会出现(客户端 bundle 在启动时装配)。设计取舍与实现细节见 [docs/memory-sea-brain.md](docs/memory-sea-brain.md)。
 
@@ -483,6 +534,7 @@ flowchart LR
 - [x] 修「84% 的条目会在同一天集体休眠」:旧逻辑「置信度 ≥ `confidenceThreshold` 就永不休眠」,而 339 条 active 里 284 条(83.8%)卡在 0.35、条目又多建于 11 月底,按旧逻辑 12-27~12-31 五天内整库会一起睡着。改为置信度只决定**睡多晚**:窗口 = `dormantDays × (1 + 4×(confidence − confidenceThreshold))`(0.4→30 / 0.65→60 / 0.9→90 天);一次扫描最多睡活跃条数的 10%(至少 4 条,`forgetSleepBudget`)把雪崩摊到多轮;`reinforceMany`/`revise` 现在刷新 `lastRecalledAt`,否则刚被重新确认的老条目仍按 `createdAt` 算年龄、确认了也救不回 —— v0.1.33;
 - [x] 修「遗忘只挂在巩固轮上」:线上 pending 长期卡 27~31 条(门槛 40),巩固一轮都不跑,遗忘扫描跟着停摆 —— 这才是「没有任何条目休眠」的直接原因。新增 `consolidate.pendingMaxAgeMs`(默认 12h:条数不够但积压够久也放行),并把遗忘扫描拆成独立的 `runForgetScan`,调度侧在「不该巩固」时也跑(巩固轮内部已扫,不重复跑,否则两次预算叠加等于限流放宽一倍)—— v0.1.33;
 - [x] 修「置信度全是 0.35」:352 条里 295 条(84%)并列 0.35、彼此毫无分辨力,而 0.35 恰好在遗忘阈值 0.4 之下 —— 「凑两句话的模糊印象」和「四条互相印证的事实」待遇相同。根因是 `calcConfidence(n) = min(0.9, 0.25 + 0.1n)` 只吃碎片数。加证据支撑项:`calcConfidence(n, support?)`,`bonus = 0.25 × (clamp(support,0,1) − 0.3) / 0.7` 钳非负、封顶 0.95,`support` 用 `evidenceSupport`(平均而非最大,取最大会被近乎重复的碎片顶满)。存量条目不自动重算,下次被巩固命中时按新公式更新 —— v0.1.33;
+- [x] 星云第三态 + 涡旋差速旋转(静态层按盘面坐标烘一次,每帧切 32 环、每环自己的角,`omegaRel` 让盘心比盘边快 1.75 倍;有界呼吸式剪切避免缠绕成毛球;相机转动与滚轮缩放都不重烘)—— v0.1.34;
 - [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
 
 ## 局限(如实声明)
@@ -511,17 +563,17 @@ flowchart LR
 npm install
 npm run typecheck         # tsc --noEmit
 npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(515 条运行时断言)
+npm test                  # build + scripts/verify.mjs(516 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
-npm run test:sources      # 17 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
+npm run test:sources      # 18 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
 npm run test:all          # 全部串跑(CI 跑的就是这套)
 npm pack --dry-run        # 检查发布包内容
 ```
 
 > `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**131 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
+单独的识海验证:`node scripts/verify-sea.mjs`(**154 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 星云渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
 
 两个联调用的辅助脚本(不随包发布):
 
@@ -534,7 +586,7 @@ node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 
 
 `scripts/verify.mjs` 覆盖:导出与 Config 默认值、`sanitizeFts`、FTS 命中与 LIKE 兜底、palace(Markdown)与 dsh-memory(JSON)适配器、命名空间隔离、可观测日志、巩固层聚类/遗忘与唤醒、改口覆盖(supersede)与注入判定、联想边半衰期衰减与两跳扩散、重复观察强化与置信度动态化、命令解析、时效衰减、RRF 融合与排序、跨轮去重、字符 n-gram 语义通道与精排、召回查询剔除自身注入(P0 回归)、通用源重读与日志保留、通用源多通道召回、打分长度归一化、未知源显式标注与 `sources` 子命令、预取降级与近似命中、`rebuild.enabled=false` 只关重建、检索 query 的污染过滤、同前缀簇合并与跨轮语义补边、容量淘汰的 `keepScore`。它 import 的是 `dist/`,所以必须先 build。
 
-`scripts/verify-sea.mjs` 覆盖识海这一层:[1] 静态资源与路由、[2] 数据端点形态、[3] 2D 几何(placeNode 的拒绝采样与皮层分布)、[4] 2D 渲染器接口、[5] 配置透传、[6] 3D 几何(`placeNode3D` 与 `placeNode` 的 (u,v) 逐位相同、z 不越界、纵向裂留缝、`orbitPoint` 恒等与 180° 取反、`clampPitch` / `wrapYaw` / `perspective`)、[7] 双渲染器接线(两张画布、3D 默认隐藏、模式与相机键、URL 参数)、[8] 3D 参数面板(⚙ 开关、浮层、三档厚度、自转开关、透视映射到视距、拖动关自转并落盘)、[9] 包清单。
+`scripts/verify-sea.mjs` 覆盖识海这一层:[1] 静态资源与路由、[2] 数据端点形态、[3] 2D 几何(placeNode 的拒绝采样与皮层分布)、[4] 2D 渲染器接口、[5] 配置透传、[6] 3D 几何(`placeNode3D` 与 `placeNode` 的 (u,v) 逐位相同、z 不越界、纵向裂留缝、`orbitPoint` 恒等与 180° 取反、`clampPitch` / `wrapYaw` / `perspective`)、[7] 双渲染器接线(两张画布、3D 默认隐藏、模式与相机键、URL 参数)、[8] 3D 参数面板(⚙ 开关、浮层、三档厚度、自转开关、透视映射到视距、拖动关自转并落盘)、[9] 包清单、[10] 星云第三态(第三张画布与默认隐藏、分段按钮、回正按钮、渲染器与相机接口、`sea.camNebula`、`?nebYaw=`、交叉淡入而不走 morph、星系几何符号 import 完整性),以及涡旋差速这一层(`omegaRel` 的公式与单调性、`RINGS` / `VORTEX_GAIN` / `SHEAR_MAX` / `SHEAR_PERIOD` 常量、剪切有界而不累加、`_drawDisk` 按环贴且环裁剪用 `moveTo` 断子路径、`_nodeTheta` 与 `_drawDisk` 用同一个角、静态层按盘面坐标烘)。
 
 `scripts/verify-sources.mjs` 单独覆盖适配层:在临时目录里为每种源造出真实格式的假数据(SQLite 建表插行、Markdown front matter、JSON 数组、JSONL),断言**探测**(认得出装了哪些源、不误报)、**逐源打开并检索命中**、**墓碑过滤**(loci 的 `superseded` 不进结果)、**auto 多源 RRF 融合**、以及**未知 id 回退 auto / 空环境优雅降级**。测试期间把 `DSH_HOME`、`USERPROFILE`、`HOME` 全部指向临时目录,不会读到本机真实记忆。
 
@@ -549,7 +601,7 @@ node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 
 
 这个插件的每一层都留了可替换的口子,想改的话不必从零读全部代码:
 
-- **加一种记忆源**:实现 `src/sources/kit.ts` 里的适配器接口(探测 + 打开 + 检索三步),在 `src/sources/registry.ts` 注册一行即可,`auto` 会自动把它融进 RRF;`scripts/verify-sources.mjs` 里有 17 种源的真实格式假数据可以直接抄;
+- **加一种记忆源**:实现 `src/sources/kit.ts` 里的适配器接口(探测 + 打开 + 检索三步),在 `src/sources/registry.ts` 注册一行即可,`auto` 会自动把它融进 RRF;`scripts/verify-sources.mjs` 里有 18 种源的真实格式假数据可以直接抄;
 - **改重建行为**:提示词在 `src/rebuild.ts` 的 `buildRebuildSystem()`,取数三档在 `src/recall.ts` 的 `mergeConsolidated()` 附近;
 - **改面板**:`ui/` 下是零依赖零构建的 ES 模块,`node scripts/serve-sea-demo.mjs 8791 1200` 能独立起一个裸服务调面板,不用开整个 GUI。
 
@@ -581,13 +633,15 @@ What it does:
 A sidebar panel projects your memories as a deep-space point cloud — dots are memories, lines are associations; the denser the nodes, the brighter the rim, and after a few hundred it grows into the shape of a brain on its own (with a faint dotted scaffold while empty).
 
 - **Two sources, one click apart**: **raw** (draws the underlying store directly — something to look at right after install, edges computed on the fly from character n-gram similarity) and **consolidated** (the stable entries produced by sleep consolidation, five colour-coded types, decayed association edges).
-- **Two views**: **2D** is the front-on brain — easiest to read shape and distribution. **3D** pulls the same points apart along depth into a true volumetric cloud: drag to orbit 360° (with inertia), scroll to zoom, double-click or "回正" to reset. Both share one geometry and palette — the 3D z is added on top of the exact same 2D placement, so switching makes the points **fly into depth** over 500ms instead of hard-cutting. The last mode and camera angle are remembered per browser.
+- **Three views**: **2D** is the front-on brain — easiest to read shape and distribution. **3D** pulls the same points apart along depth into a true volumetric cloud: **nebula** lays the same memories into a density-wave galaxy (four spiral arms, adjustable disc tilt, brighter bulge); it shares no coordinates with the other two, so it cross-fades in instead of morphing, drag to orbit 360° (with inertia), scroll to zoom, double-click or "回正" to reset. The disc does **not** rotate as one rigid body: the baked layer is re-drawn as **32 concentric rings**, each with its own angle (`omegaRel(r) = 0.75·(1−r)` ⇒ the core turns 1.75× faster than the rim, tapering to zero outside), so it reads as a **whirlpool** rather than a photo being spun. That shear is deliberately **bounded** — `SHEAR_MAX = 1.05 rad` on a 78-second sine — because unbounded differential winding shreds the arms into uniform fuzz within a couple of minutes. Optional idle auto-rotation (on by default, counter-clockwise, ↺/↻ in `⚙`) is integrated by `dt`, so the perceived speed is identical at 60/120/144Hz, and the camera never triggers a re-bake (32 clipped `drawImage` calls per frame, ~5.8ms median / 12.4ms p99 at 1400×900). Both share one geometry and palette — the 3D z is added on top of the exact same 2D placement, so switching makes the points **fly into depth** over 500ms instead of hard-cutting. The last mode and camera angle are remembered per browser.
 - **3D parameters** behind the `⚙` toggle: **thickness** (0.42 flat / 0.60 realistic / 0.85 plump), **idle auto-rotate** (off by default; a manual drag turns it off so it never fights your input), **perspective strength** (soft ≈ near-orthographic and stable, strong = obvious near/far size falloff). All apply instantly and persist; the `sea.*` config values are only the factory defaults for a first visit.
 - **Zero-dependency Canvas 2D**, steady 60fps up to ~900 nodes; 3D degrades gracefully by frame time (first fewer edges, then points only), strictly read-only, same-origin iframe with a full trust fence.
 
 ![Memory Sea: memories as a deep-space point cloud](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea.png)
 
 ![Memory Sea 3D: the same points spread along depth into a volumetric cloud](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-3d.png)
+
+![Memory Sea nebula: a four-armed disc rotating differentially around its centre](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-nebula.png)
 
 **Who it's for**: DSH desktop-pet / virtual-character / companion users who want the bot to "remember like a person" rather than "quote a file", including characters bridged to QQ/WeChat.
 

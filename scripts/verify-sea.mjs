@@ -423,6 +423,108 @@ check('URL 支持 ?depth=', appSrc.includes("has('depth')"));
 check('拖动会关掉自转并落盘', /view3d\.autoRotate !== opts\.autoRotate/.test(appSrc));
 
 
+console.log('\n[10] 星云第三态');
+check('页面有星云画布', html.includes('id="seaNebula"'));
+check('星云画布默认隐藏', /id="seaNebula"[^>]*hidden/.test(html));
+check('有星云分段按钮', html.includes('data-view="nebula"'));
+check('星云态也显示回正按钮', /mode-nebula \.mode \.reset/.test(html));
+check('app 引入 SeaViewNebula', appSrc.includes('SeaViewNebula') && appSrc.includes("'./sea-view-nebula.js'"));
+check('星云相机记忆键是 sea.camNebula', appSrc.includes("'sea.camNebula'"));
+check('URL 支持 ?nebYaw=', appSrc.includes("get('nebYaw')") && appSrc.includes("get('nebTilt')"));
+check('星云走交叉淡入淡出,不参与 morph', /NEBULA_FADE_MS/.test(appSrc) && /mode === 'nebula'/.test(appSrc));
+check('星云不写 sea.cam3d 键', !/nebula[\s\S]{0,80}CAM_KEY\b/.test(appSrc));
+const viewNebSrc = readFileSync(path.join(root, 'ui', 'sea-view-nebula.js'), 'utf8');
+check('sea-view-nebula 导出 SeaViewNebula', /export class SeaViewNebula/.test(viewNebSrc));
+check('星云渲染器有相机接口', /setCamera\(/.test(viewNebSrc) && /resetCamera\(/.test(viewNebSrc) && /cameraState\(/.test(viewNebSrc));
+// 和 3D 一样:用到的 core 符号必须真的 import,否则首次渲染那一刻才炸。
+const nebImportEnd = viewNebSrc.indexOf("} from './sea-core.js'");
+const importedNeb = new Set((nebImportEnd > 0 ? viewNebSrc.slice(0, nebImportEnd) : '').match(/[A-Za-z_$][\w$]*/g) ?? []);
+const bodyNeb = nebImportEnd > 0 ? viewNebSrc.slice(nebImportEnd) : viewNebSrc;
+const missingNeb = coreNames.filter((n) => new RegExp('\\b' + n + '\\b').test(bodyNeb) && !importedNeb.has(n));
+check('sea-view-nebula 用到的 core 符号都已 import', nebImportEnd > 0 && missingNeb.length === 0, missingNeb.join(',') || 'ok');
+check('星系几何用 core 的 placeGalaxy', importedNeb.has('placeGalaxy') && importedNeb.has('galaxyTheta0') && importedNeb.has('galaxyOrbit'));
+check('core 有密度波参数 GALAXY_ARMS', /GALAXY_ARMS\s*=/.test(coreSrc) && /GALAXY_TWIST\s*=/.test(coreSrc));
+// 方向是容易被「调参」调反的东西:自转、拖拽、惯性三者必须同号,否则松手会折返。
+// 自转不再是写死的方向:yaw += spin × 角速度 × 真实 dt。spin 由 ⚙ 的「旋转方向」两颗按钮选,
+// 角速度的单位也从「每帧」换成「每秒」——否则 60Hz 与 144Hz 下转速差一倍多,掉帧还会顿一下。
+// 拖拽/惯性是**另一种**语义 —— 抓住盘面拖,内容跟手,所以是加号且两者同号。
+check('星云自转按 spin×dt 积分、拖拽跟手且惯性同号',
+  // adv 先把 spin × 角速度 × dt 算成一个量,再同时喂 yaw 与 rotor ——
+  // 两处各写一遍的话,迟早有一处漏乘 spin 或 dt,记忆星就会相对盘面漂。
+  /const adv = this\.spin \* this\.autoRotateSpeed \* dt;/.test(viewNebSrc) &&
+  /this\.yaw \+= adv;/.test(viewNebSrc) &&
+  /const dt = Math\.min\(0\.05/.test(viewNebSrc) &&
+  /this\.yaw = this\._downYaw \+ \(ev\.clientX/.test(viewNebSrc) &&
+  /this\.yawVel = \(ev\.clientX/.test(viewNebSrc));
+// 「转一下就抽一下」的根因是透视被烘进静态层:非线性投影没法用 2×2 矩阵复用,
+// 相机一动就得整张重烘。正交投影下三者全是线性的,相机不再驱动重烘。
+check('星云投影是正交的,相机改动不触发重烘',
+  !/this\.dist - z2/.test(viewNebSrc) &&
+  /if \(this\.dirty\) this\._buildStatic\(\);/.test(viewNebSrc) &&
+  !/const skew =/.test(viewNebSrc));
+check('星云节点坐标每帧跟随相机', /this\._syncNodes\(\);/.test(viewNebSrc));
+// 漩涡:盘面按半径分环、各转各的角速度。以前整张烘焙图只做一次 2×2 刚性旋转,
+// 画面观感是「一张照片在转」;有了内外差速,才像漩涡。四条缺一不可:
+// ①rotor 只吃闲置自转那一份(拖动不该让记忆星在盘面上滑),②ω 随半径单调递减,
+// ③_drawDisk 按环裁剪 —— 且内圈 arc 前必须 moveTo,否则两条弧被直线接起来,
+// 盘面上会切出 32 道沿半径的黑缝(核球被切成楔形),
+// ④相对转角必须**有界**:差速若直接乘时间积分,相对位移无界增长,约 2 分钟后
+// 旋臂被搅成均匀毛球、星系轮廓消失(实测 preview/vortex3/w20.png)。所以吃的是
+// 正弦剪切量 SHEAR_MAX·sin(相位);盘面内容不再整体前进 —— 相机 yaw 已是纯平面旋转。
+check('星云按半径分环差速旋转(涡旋,而非整图刚性转)',
+  /const VORTEX_GAIN = [\d.]+;/.test(viewNebSrc) &&
+  /const RINGS = \d+;/.test(viewNebSrc) &&
+  // ω 只给**无量纲**相对系数(盘边 0、盘心 VORTEX_GAIN),它乘有界剪切量、不乘时间
+  /const omegaRel = \(r\) => VORTEX_GAIN \* vortexShape\(r\);/.test(viewNebSrc) &&
+  /const vortexShape = \(r\) => Math\.max\(0, 1 - Math\.min\(1, Math\.abs\(r\)\)\);/.test(viewNebSrc) &&
+  // 盘面内容不做整体前进:正交投影下相机 yaw 已经是纯平面旋转,再叠一份就成两倍速
+  !/this\.rotor/.test(viewNebSrc) &&
+  /this\._drawDisk\(g, dx, dy\);/.test(viewNebSrc) &&
+  /_nodeTheta\(n\) \{[\s\S]{0,400}?return n\.theta - this\._shear\(\) \* omegaRel\(n\.r\);/.test(viewNebSrc) &&
+  /const ang = -this\._shear\(\) \* omegaRel\(\(r0 \+ r1\) \/ 2 \/ U\);/.test(viewNebSrc) &&
+  // 有界剪切:振幅取自常量,相位只随真实时间走(shearT += dt),没有时间放大项
+  /const SHEAR_MAX = [\d.]+;/.test(viewNebSrc) &&
+  /const SHEAR_PERIOD = \d+;/.test(viewNebSrc) &&
+  /this\.shearT \+= dt;/.test(viewNebSrc) &&
+  /return SHEAR_MAX \* Math\.sin\(\(this\.shearT \/ SHEAR_PERIOD\) \* Math\.PI \* 2\);/.test(viewNebSrc) &&
+  // 反例守卫:「rotor × omegaRel」= 无界累积,不许再出现
+  !/this\.rotor \* omegaRel\(/.test(viewNebSrc) &&
+  // 环形裁剪必须是「外圈 false + 内圈 true」,且内圈前有 moveTo 断开子路径
+  /g\.arc\(0, 0, Math\.max\(0\.5, r1\), 0, TAU, false\);[\s\S]{0,240}g\.moveTo\(r0, 0\);[\s\S]{0,80}g\.arc\(0, 0, r0, 0, TAU, true\);/ .test(viewNebSrc) &&
+  // 静态层必须按盘面坐标烘(yaw=0/tilt=0),否则分环角度会叠在相机角度上
+  /const sc = this\._scale\(\);/.test(viewNebSrc));
+// 自转开关:星云要能关、默认开,而且不能和 3D 共用一份状态(星云没有厚度/透视)。
+check('星云闲置自转可关且默认开',
+  /nebRotate: true/.test(appSrc) &&
+  /viewNebula\.setAutoRotate\(opts\.nebRotate\)/.test(appSrc) &&
+  appSrc.includes("'sea.optsNebula'") &&
+  /setAutoRotate\(on\) \{\s*this\.autoRotate = !!on;/.test(viewNebSrc));
+// 旋转方向是用户能直接改的参数:渲染器要接、面板要有两颗按钮、状态要落盘、URL 能覆盖。
+check('星云旋转方向可切、默认逆时针(渲染器/面板/存储/URL)',
+  /setSpin\(dir\) \{\s*this\.spin = Number\(dir\) < 0 \? -1 : 1;/.test(viewNebSrc) &&
+  // 默认 -1 = yaw 减小 = 屏幕上逆时针。符号是实测出来的(节点屏幕极角 + 静帧像素互相关
+  // 两路独立校准),不是按直觉猜的;按钮标签映射必须同向(ccw 亮 ⇔ spin < 0)
+  /nebSpin: -1/.test(appSrc) &&
+  /btn\.dataset\.val === \(opts\.nebSpin < 0 \? 'ccw' : 'cw'\)/.test(appSrc) &&
+  /opts\.nebSpin = val === 'ccw' \? -1 : 1/.test(appSrc) &&
+  /nebSpin < 0 \? 'ccw' : 'cw'/.test(appSrc) &&
+  /this\.spin = -1;/.test(viewNebSrc) &&
+  /viewNebula\.setSpin\(opts\.nebSpin\)/.test(appSrc) &&
+  /data-opt="spin"/.test(html) &&
+  /data-val="ccw"/.test(html) &&
+  /qs\.get\('nebSpin'\)/.test(appSrc) &&
+  /qNebSpin === 'ccw' \? -1 : 1/.test(appSrc));
+check('星云参数面板可见且只显示适用的行',
+  /optsOpen && \(mode === '3d' \|\| mode === 'nebula'\)/.test(appSrc) && /mode-nebula \.mode \.gear/.test(html));
+check('配置里的默认视图可以是星云', /view: ('2d' \| '3d' \| 'nebula')/.test(readFileSync(path.join(root, 'src', 'config.ts'), 'utf8')) && /VIEWS\.includes\(m\.view\)/.test(appSrc));
+// 建置戳是给「用户说没修好」那一刻用的诊断工具:面板得把渲染模块自己报的版本号显示出来,
+// 才能一句话分清「代码没改对」和「这个标签页还在跑内存里的旧模块」。
+check('星云 ⚙ 面板显示建置戳(能分辨新鲜代码)与前 2 项验证口径',
+  /export const NEBULA_BUILD = '[^']+';/.test(viewNebSrc) &&
+  /NEBULA_BUILD/.test(appSrc) &&
+  /buildStampEl\.hidden = mode !== 'nebula';/.test(appSrc) &&
+  /id="buildStamp"/.test(html) &&
+  /NEBULA_BUILD/.test(viewNebSrc.slice(0, viewNebSrc.indexOf('class SeaViewNebula'))));
 console.log('\n[9] 包清单');
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 check('exports 暴露 ./client', pkg.exports['./client'] === './lib/client.js');

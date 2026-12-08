@@ -334,3 +334,138 @@ export function perspective(z, dist) {
   return dist / Math.max(0.15, dist - z);
 }
 
+/* ───────────────────── 星系态几何(第三态用) ───────────────────── */
+
+/** 旋臂数。4 条是「能看出旋转方向」与「不糊成一团」的平衡点。 */
+export const GALAXY_ARMS = 4;
+/** 旋臂缠绕紧密程度:r 越大 theta 越超前,值越大越卷。 */
+export const GALAXY_TWIST = 3.6;
+/** 核球半径:盘从 0.16 铺到 1。 */
+export const GALAXY_R0 = 0.16;
+export const GALAXY_R1 = 1.0;
+
+/**
+ * 密度波:旋臂不是「画」出来的,是**挤**出来的。
+ *
+ * 取自 beltoforion/Galaxy-Renderer-Typescript 的密度波理论实现(GPL 算法思路,
+ * 这里只照搬数学、不搬代码):把每一圈恒星轨道都当成一个**偏心椭圆**,
+ * 椭圆长轴随半径线性旋进(GALAXY_TWIST 就是旋进速率)。相邻椭圆的密集处
+ * 连起来就是旋臂 —— 所以臂是密度的结果,不是结构的描边。
+ * 好处很直接:臂的宽度、粗细、断口全是自然长出来的,不会像 l = arm + r*TWIST
+ * 那样四条一样粗的香肠。面朝参考图那种「臂若有若无」的观感,只能靠这个。
+ */
+export function galaxyEcc(r) {
+  // 短轴/长轴。中心与最外圈都接近正圆(太扁会露出椭圆轮廓),
+  // 中段最扁(0.8) —— 旋臂只在中段被挤出来,和真星系一样。
+  const x = Math.max(0, Math.min(1, r));
+  // 偏心幅度。实测(40 万点、按环归一化测角向密度):0.2 → 峰/均 1.07,
+  // 臂等于不存在;0.5 → 1.4 左右,是「臂若隐若现」正合适的量;
+  // 再往上(0.75)就变成一道硬边椭圆,反而假。
+  return 1 - 0.44 * Math.sin(Math.PI * x);
+}
+
+/**
+ * 在半径 r 的椭圆轨道上抽一个参数角 theta0,**按线速度反比加权**。
+ *
+ * 这条是整个密度波的关键:椭圆上走得快的地方星不会久留,走得慢的地方
+ * (长轴两端)会被挤住 —— 密度正比于 1/速度^k。拒绝采样实现,
+ * 32 次抽不中就退回均匀(保证不会死循环)。
+ *
+ * 只靠这一步就只能出**两条**臂,所以 galaxyOrbit 里还有第二族(family)
+ * 整体再偏 90°,两族叠起来正好四条。
+ *
+ * @param {number} r 半径
+ * @param {() => number} rand 0..1 的确定性随机源
+ * @returns {number} 椭圆参数角(0..2π)
+ */
+export function galaxyTheta0(r, rand) {
+  // **均匀**就够了,不需要任何加权。
+  //
+  // 这里踩过一个坑:一开始按 1/速度^k 做拒绝采样,想把星往椭圆长轴两端
+  // (走得最慢的地方)多塞一些 —— 结果密度差反而被抹平了。原因是椭圆上
+  // 参数角均匀 ⇒ 空间密度已经自动 ∝ 1/速度(慢处自然挤)。再乘一次权重
+  // 等于把该有的拥挤「补偿」掉了,臂就消失了。
+  //
+  // 实测(40 万点、环带归一化峰/均):均匀 + ecc 0.5 → 1.4;加权 → 1.07。
+  // 均匀之外再往**长轴两端**收一点:参数角均匀只给出约 1.4 倍的密度比,
+  // 混进星尘和抗锯齿之后肉眼几乎看不出。这里用 0.35 + 0.65*cos²θ 做拒绝
+  // 采样(θ=0/π 恰好是椭圆长轴两端 = 速度最慢、滞留最久的地方),把对比
+  // 拉到 2.5 倍左右,臂才「浮」得出来。注意**不能**再用 1/速度加权 ——
+  // 那是把同一件事做第二遍,叠加过头会把密度重新抹平(踩过)。
+  void r;
+  for (let i = 0; i < 12; i += 1) {
+    const th = rand() * Math.PI * 2;
+    const c = Math.cos(th);
+    if (rand() < 0.35 + 0.65 * c * c) return th;
+  }
+  return rand() * Math.PI * 2;
+}
+
+/**
+ * 盘面坐标:半径 r 的椭圆上 theta0 处的点,再整体旋进 r * GALAXY_TWIST。
+ * @param {number} r 半径(0..~1.1)
+ * @param {number} theta0 椭圆参数角
+ * @param {number} family 0/1:第二族整体再偏 90°,两族叠出四条臂
+ */
+export function galaxyOrbit(r, theta0, family) {
+  const a = r;
+  const b = r * galaxyEcc(r);
+  const phi = r * GALAXY_TWIST + (family ? Math.PI * 0.5 : 0);
+  const ex = a * Math.cos(theta0);
+  const ey = b * Math.sin(theta0);
+  const c = Math.cos(phi);
+  const s = Math.sin(phi);
+  return { x: ex * c - ey * s, y: ex * s + ey * c };
+}
+
+/**
+ * 把一条记忆摆到星系盘上。
+ *
+ * 与 placeNode 的区别:placeNode 服务于「描出脑剪影」,横向坐标由轮廓决定;
+ * 这里横向坐标是极坐标 (r, theta),越靠外越暗,核球区才是亮的。
+ * 同一个 id 永远落在同一处(deterministic),刷新不重排。
+ *
+ * @param {string} id 记忆 id。
+ * @returns {{ r: number, theta: number, z: number, arm: number, kind: 'bulge'|'arm' }}
+ */
+export function placeGalaxy(id) {
+  // 三个独立随机量必须来自同一个 PRNG 序列而不是哈希的相邻位段:
+  // 直接用 (h>>>8)/(h&0xff) 时相邻 id 的三个量强相关,结果全挤在核球一个小三角里(截图实测)。
+  const rand = rngFrom(hashId(String(id ?? '')));
+  const u1 = rand();
+  const u2 = rand();
+  const u3 = rand();
+
+  // 约 14% 落进核球:星系要有中心团,不然只有四条空臂
+  if (u1 < 0.14) {
+    const rr = Math.sqrt(u2) * GALAXY_R0 * 1.5;
+    return { r: rr, theta: u3 * Math.PI * 2, z: (u3 - 0.5) * 0.1, arm: 4, kind: 'bulge' };
+  }
+
+  // 半径用 sqrt 分布:面积均匀,外圈才不至于稀疏到看不见。
+  // u2 必须先钳到 0.14 以上 —— 否则 (u2-0.14) 为负、sqrt 得 NaN,
+  // 整条记忆投影到 NaN 就凭空消失。老代码这里漏了钳位,4000 个采样里
+  // 有 455 条(11%)是 NaN,一直在悄悄丢点。
+  const t = Math.sqrt((Math.max(0.14, u2) - 0.14) / 0.86);
+  const r = GALAXY_R0 + t * (GALAXY_R1 - GALAXY_R0);
+  /**
+   * 旋臂位置改由密度波决定(见 galaxyOrbit):记忆嵌在椭圆轨道上,
+   * 大量轨道叠起来的密集处才是臂。以前是 l = arm + r*TWIST 直接算出四条臂,
+   * 结果是四条一样粗的香肠 —— 臂必须从密度里长出来。
+   *
+   * theta0 不再均匀撒:往两族的密集点附近收,节点才会聚成臂而不是抹平整个盘。
+   */
+  const family = u1 * 2 >= 1 ? 1 : 0;
+  // theta0 由密度波采样给出(线速度慢的地方更密)。
+  // 以前是 theta0 = (u1*2)*PI + 抖动,等于「两族各两条均匀香肠」,
+  // 撒多少点都是四条实心带,臂的粗细/断口长不出来。
+  const theta0 = galaxyTheta0(r, rand);
+  const p = galaxyOrbit(r, theta0, family);
+  const rr = Math.hypot(p.x, p.y);
+  const theta = Math.atan2(p.y, p.x);
+  const arm = (family * 2 + (Math.floor(u3 * 2) % 2)) % GALAXY_ARMS;
+  // 盘的厚度:中间厚外圈薄,像真盘一样收边
+  const z = (u3 - 0.5) * 0.075 * (1 - 0.55 * t);
+  return { r: rr, theta, z, arm, kind: 'arm' };
+}
+

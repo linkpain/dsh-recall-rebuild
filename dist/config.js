@@ -101,7 +101,8 @@ export const recallRebuildSchema = Schema.object({
         source: Schema.union(['consolidated', 'raw']).default('raw'),
         rawLinkThreshold: Schema.number().min(0).max(0.9).default(0.12),
         // 默认 2D:老用户升级后打开还是那张图,3D 是要主动点的。
-        view: Schema.union(['2d', '3d']).default('2d'),
+        // nebula 是第三态,同样受用户切换与记忆覆盖:这里只是「第一次打开」的默认。
+        view: Schema.union(['2d', '3d', 'nebula']).default('2d'),
         depth: Schema.number().min(0.3).max(0.9).default(0.6),
         autoRotate: Schema.boolean().default(false),
         perspective: Schema.union(['soft', 'strong']).default('soft'),

@@ -19,4 +19,13 @@ scripts/.*
 .mock-*.py
 .ps-*.ps1
 screenshots.json
+# 识海迭代期的出图产物(34 张 1400x900 PNG,约 20MB),本地留档不进仓库
+preview/
 .refs/mock-*.png
+
+# 星云/识海迭代期的一次性探针与出图脚本(CDP 探针、PIL 分析),本地留档不进仓库
+tmp-cdp-probe*.mjs
+tmp-*.py
+tmp-*.mjs
+tmp-probe-profile*/
+tmp-shot*/
