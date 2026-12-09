@@ -444,15 +444,19 @@ const missingNeb = coreNames.filter((n) => new RegExp('\\b' + n + '\\b').test(bo
 check('sea-view-nebula 用到的 core 符号都已 import', nebImportEnd > 0 && missingNeb.length === 0, missingNeb.join(',') || 'ok');
 check('星系几何用 core 的 placeGalaxy', importedNeb.has('placeGalaxy') && importedNeb.has('galaxyTheta0') && importedNeb.has('galaxyOrbit'));
 check('core 有密度波参数 GALAXY_ARMS', /GALAXY_ARMS\s*=/.test(coreSrc) && /GALAXY_TWIST\s*=/.test(coreSrc));
-// 方向是容易被「调参」调反的东西:自转、拖拽、惯性三者必须同号,否则松手会折返。
-// 自转不再是写死的方向:yaw += spin × 角速度 × 真实 dt。spin 由 ⚙ 的「旋转方向」两颗按钮选,
-// 角速度的单位也从「每帧」换成「每秒」——否则 60Hz 与 144Hz 下转速差一倍多,掉帧还会顿一下。
+// 星云曾经是「整盘刚性自转 + 半径差速」两套叠加:盘边恒 4.6°/s、盘心却在
+// 0.95~8.2°/s 之间起伏 8.7 倍,观感像外圈拖着里圈来回荡(用户原话「两种旋转在一块」)。
+// 现在整盘不再自转 —— yaw 只由拖拽/惯性改,运动全交给半径差速。
+// 相位推进必须按真实 dt(以前是 speed/60 的每帧固定增量,60Hz 与 144Hz 差一倍多),
+// 且必须带符号:改绕向时相位往回走,盘面不会跳一下。
 // 拖拽/惯性是**另一种**语义 —— 抓住盘面拖,内容跟手,所以是加号且两者同号。
-check('星云自转按 spin×dt 积分、拖拽跟手且惯性同号',
-  // adv 先把 spin × 角速度 × dt 算成一个量,再同时喂 yaw 与 rotor ——
-  // 两处各写一遍的话,迟早有一处漏乘 spin 或 dt,记忆星就会相对盘面漂。
-  /const adv = this\.spin \* this\.autoRotateSpeed \* dt;/.test(viewNebSrc) &&
-  /this\.yaw \+= adv;/.test(viewNebSrc) &&
+check('星云只有半径差速一套旋转(整盘不再自转)、相位按 spin×dt 推进',
+  // 只有惯性在改 yaw;没有任何「自动」路径再往 yaw 上加东西
+  /this\.yaw \+= this\.yawVel;/.test(viewNebSrc) &&
+  !/this\.yaw \+= adv;/.test(viewNebSrc) &&
+  !/this\.yaw -= adv;/.test(viewNebSrc) &&
+  /const adv = \(this\.spin < 0 \? 1 : -1\) \* this\.autoRotateSpeed \* dt;/.test(viewNebSrc) &&
+  /this\.shearT \+= adv;/.test(viewNebSrc) &&
   /const dt = Math\.min\(0\.05/.test(viewNebSrc) &&
   /this\.yaw = this\._downYaw \+ \(ev\.clientX/.test(viewNebSrc) &&
   /this\.yawVel = \(ev\.clientX/.test(viewNebSrc));
@@ -465,30 +469,33 @@ check('星云投影是正交的,相机改动不触发重烘',
 check('星云节点坐标每帧跟随相机', /this\._syncNodes\(\);/.test(viewNebSrc));
 // 漩涡:盘面按半径分环、各转各的角速度。以前整张烘焙图只做一次 2×2 刚性旋转,
 // 画面观感是「一张照片在转」;有了内外差速,才像漩涡。四条缺一不可:
-// ①rotor 只吃闲置自转那一份(拖动不该让记忆星在盘面上滑),②ω 随半径单调递减,
-// ③_drawDisk 按环裁剪 —— 且内圈 arc 前必须 moveTo,否则两条弧被直线接起来,
-// 盘面上会切出 32 道沿半径的黑缝(核球被切成楔形),
-// ④相对转角必须**有界**:差速若直接乘时间积分,相对位移无界增长,约 2 分钟后
-// 旋臂被搅成均匀毛球、星系轮廓消失(实测 preview/vortex3/w20.png)。所以吃的是
-// 正弦剪切量 SHEAR_MAX·sin(相位);盘面内容不再整体前进 —— 相机 yaw 已是纯平面旋转。
+// ①整盘**不再**自转(否则盘边匀速、盘心忽快忽慢,两套旋转互相打),
+// ②ω 随半径单调递减,③_drawDisk 按环裁剪 —— 且内圈 arc 前必须 moveTo,
+// 否则两条弧被直线接起来,盘面上会切出 32 道沿半径的黑缝(核球被切成楔形),
+// ④相对转角必须**有界且单调**:差速若直接乘时间积分,约 2 分钟后旋臂被搅成
+// 均匀毛球、星系轮廓消失(实测 preview/vortex3/w20.png);若是正弦,则会来回摆,
+// 观感是「内圈荡来荡去」。所以吃的是 SHEAR_MAX·tanh(相位/τ) —— 单向推进、
+// 到 ±SHEAR_MAX 停住,形状固定在「里圈领跑」的螺旋上。
 check('星云按半径分环差速旋转(涡旋,而非整图刚性转)',
   /const VORTEX_GAIN = [\d.]+;/.test(viewNebSrc) &&
   /const RINGS = \d+;/.test(viewNebSrc) &&
   // ω 只给**无量纲**相对系数(盘边 0、盘心 VORTEX_GAIN),它乘有界剪切量、不乘时间
   /const omegaRel = \(r\) => VORTEX_GAIN \* vortexShape\(r\);/.test(viewNebSrc) &&
   /const vortexShape = \(r\) => Math\.max\(0, 1 - Math\.min\(1, Math\.abs\(r\)\)\);/.test(viewNebSrc) &&
-  // 盘面内容不做整体前进:正交投影下相机 yaw 已经是纯平面旋转,再叠一份就成两倍速
+  // 盘面不再整体前进:正交投影下 yaw 已是纯平面旋转,再叠一份就成两倍速
   !/this\.rotor/.test(viewNebSrc) &&
+  !/this\.yaw \+= adv;/.test(viewNebSrc) &&
   /this\._drawDisk\(g, dx, dy\);/.test(viewNebSrc) &&
   /_nodeTheta\(n\) \{[\s\S]{0,400}?return n\.theta - this\._shear\(\) \* omegaRel\(n\.r\);/.test(viewNebSrc) &&
   /const ang = -this\._shear\(\) \* omegaRel\(\(r0 \+ r1\) \/ 2 \/ U\);/.test(viewNebSrc) &&
-  // 有界剪切:振幅取自常量,相位只随真实时间走(shearT += dt),没有时间放大项
+  // 有界且单调:tanh 饱和,上限取自常量,相位只随真实时间单向推进
   /const SHEAR_MAX = [\d.]+;/.test(viewNebSrc) &&
-  /const SHEAR_PERIOD = \d+;/.test(viewNebSrc) &&
-  /this\.shearT \+= dt;/.test(viewNebSrc) &&
-  /return SHEAR_MAX \* Math\.sin\(\(this\.shearT \/ SHEAR_PERIOD\) \* Math\.PI \* 2\);/.test(viewNebSrc) &&
-  // 反例守卫:「rotor × omegaRel」= 无界累积,不许再出现
+  /const SHEAR_RISE = [\d.]+;/.test(viewNebSrc) &&
+  /this\.shearT \+= adv;/.test(viewNebSrc) &&
+  /return SHEAR_MAX \* Math\.tanh\(this\.shearT \/ SHEAR_RISE\);/.test(viewNebSrc) &&
+  // 反例守卫:「rotor × omegaRel」= 无界累积,「sin」= 来回摆,两者都不许回来
   !/this\.rotor \* omegaRel\(/.test(viewNebSrc) &&
+  !/SHEAR_MAX \* Math\.sin\(/.test(viewNebSrc) &&
   // 环形裁剪必须是「外圈 false + 内圈 true」,且内圈前有 moveTo 断开子路径
   /g\.arc\(0, 0, Math\.max\(0\.5, r1\), 0, TAU, false\);[\s\S]{0,240}g\.moveTo\(r0, 0\);[\s\S]{0,80}g\.arc\(0, 0, r0, 0, TAU, true\);/ .test(viewNebSrc) &&
   // 静态层必须按盘面坐标烘(yaw=0/tilt=0),否则分环角度会叠在相机角度上
