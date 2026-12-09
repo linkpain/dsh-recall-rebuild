@@ -500,6 +500,27 @@ check('星云按半径分环差速旋转(涡旋,而非整图刚性转)',
   /g\.arc\(0, 0, Math\.max\(0\.5, r1\), 0, TAU, false\);[\s\S]{0,240}g\.moveTo\(r0, 0\);[\s\S]{0,80}g\.arc\(0, 0, r0, 0, TAU, true\);/ .test(viewNebSrc) &&
   // 静态层必须按盘面坐标烘(yaw=0/tilt=0),否则分环角度会叠在相机角度上
   /const sc = this\._scale\(\);/.test(viewNebSrc));
+// 静态层有界(约 3 分钟定格)是「不糊成毛球」的必付代价,付完的代价就是画面最终静止。
+// 所以另铺一层**每帧重画**的示踪流线:不携带旋臂形状、只沿各自半径单向绕行,
+// 相位直接吃 shearT(不经过 tanh),否则静态层一饱和这层就跟着定格、又回到「画面不动」。
+// 拖尾用「同半径、差一个极小角度」的两个点连成弦 —— 若两端半径不同就成了
+// 沿半径的直线,盘面上会出现 1400 根放射状芒刺(那是连线层的样子,不是流线)。
+check('星云有示踪流线层(静态层饱和后画面仍在动)',
+  /const FLOW_COUNT = \d+;/.test(viewNebSrc) &&
+  /const FLOW_RATE = [\d.]+;/.test(viewNebSrc) &&
+  /const FLOW_FLOOR = [\d.]+;/.test(viewNebSrc) &&
+  /const FLOW_TAIL_T = [\d.]+;/.test(viewNebSrc) &&
+  /this\._drawDisk\(g, dx, dy\);[\s\S]{0,200}this\._drawFlow\(g\);/.test(viewNebSrc) &&
+  // 相位吃 shearT 本身;被 _shear() 包住就等于跟静态层一起定格
+  /const phase = this\.shearT;/.test(viewNebSrc) &&
+  !/const phase = this\._shear\(\);/.test(viewNebSrc) &&
+  // 拖尾两端同半径 ⇒ 弦沿圆周切线方向,读得出「往哪儿转」
+  /const tail = om \* rate \* FLOW_TAIL_T;/.test(viewNebSrc) &&
+  /const a = this\._project\(p\.r, th, p\.z\);/.test(viewNebSrc) &&
+  /const b = this\._project\(p\.r, th \+ tail, p\.z\);/.test(viewNebSrc) &&
+  // 单向推进:角度只减不增,不会有「回摆」;取模交给 canvas,不需显式 2π 归一
+  /const th = p\.theta0 - om \* phase;/.test(viewNebSrc) &&
+  !/Math\.sin\(phase/.test(viewNebSrc));
 // 自转开关:星云要能关、默认开,而且不能和 3D 共用一份状态(星云没有厚度/透视)。
 check('星云闲置自转可关且默认开',
   /nebRotate: true/.test(appSrc) &&

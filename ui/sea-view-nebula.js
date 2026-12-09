@@ -54,7 +54,7 @@ export const NEBULA_FADE_MS = 480;
  * 已经开着的老标签页会一直跑内存里那份旧代码。用户报「还是顺时针」时,第一件事不是改代码,
  * 而是让这行字出现 —— 没这行字 = 跑的是旧模块,先硬刷。
  * 改渲染行为就换一次这个字符串。 */
-export const NEBULA_BUILD = 'neb-1207-vortex2';
+export const NEBULA_BUILD = 'neb-1207-flow';
 
 /** 漩涡差速:记忆星的角速度随半径递减,ω(r) / ω(盘边)。
  * 0.75 ⇒ 盘心比盘边快 1.75 倍。太小(1.1)肉眼看不出「各转各的」,
@@ -86,6 +86,25 @@ const vortexShape = (r) => Math.max(0, 1 - Math.min(1, Math.abs(r)));
  * 它乘的是**有界剪切量**,不再乘时间 —— 里外圈的相对转角永远被 SHEAR_MAX 关住,
  * 不会累积成毛球。整盘的自转已经取消,屏幕上只剩这一套旋转。 */
 const omegaRel = (r) => VORTEX_GAIN * vortexShape(r);
+
+/** 示踪流线:让盘面「永远在动」的那一层。
+ *
+ * 静态层只能有界缠绕(tanh 饱和,约 3 分钟后形状定格)—— 这是「不糊成毛球」的
+ * 必付代价,付完的代价就是画面最终静止。所以另铺一层**每帧重画**的示踪粒子:
+ * 它们不携带旋臂形状,只是沿各自半径单向绕行,所以永远在动、也永远搅不糊;
+ * 角度对 2π 取模,绕满一圈正好回到原点,不存在「回绕跳一下」;
+ * 相位只朝一个方向累加 ⇒ 绝不反向,不需要「隔几分钟反向往回缓释」那种回摆。
+ * 内圈快、外圈慢(vortexShape),所以是水槽里的漩涡,而不是一张照片在转。 */
+const FLOW_COUNT = 1400;
+/** 示踪粒子的角速度倍率:dθ/dt = FLOW_RATE·(底速 + 差速)·autoRotateSpeed。
+ * 底速留给盘边 —— 完全跟着 vortexShape 的话盘边 ω=0、一动不动,整幅图看上去
+ * 会退化成「只有核心在打转」。0.22 让外缘仍有约 2°/s、内圈 9.2°/s,
+ * 里外差 4.5 倍,漩涡的方向感就靠这个比例读出来。 */
+const FLOW_RATE = 2.0;
+const FLOW_FLOOR = 0.22;
+/** 拖尾时长(秒):一粒示踪粒子画成「当前位置 → 0.22 秒前的位置」之间的一小段,
+ * 于是速度越快拖尾越长 —— 内圈的线条明显比外圈长,差速不用盯着看也能读出来。 */
+const FLOW_TAIL_T = 0.22;
 
 /**
  * 星尘调色。**按半径取色,不按旋臂取色** —— 先用旋臂分色试过一版,
@@ -954,6 +973,8 @@ export class SeaViewNebula {
     this._oy = dy;
     // 盘面按半径分环贴回去:每一环各转各的角速度,这才是漩涡。
     this._drawDisk(g, dx, dy);
+    // 静态层缠到上限就定格了,让画面「永远在动」的是这一层示踪流线。
+    this._drawFlow(g);
     // 连线与记忆星跟着各自的环一起走 —— 它们在 _buildStatic 里已经不再烘了,
     // 因为差速旋转没有「整盘一个转角」这回事。
     this._drawLinks(g);
@@ -1071,6 +1092,99 @@ export class SeaViewNebula {
       g.drawImage(this.staticLayer, -w / 2, -h / 2, w, h);
       g.restore();
     }
+  }
+
+  /** 示踪粒子(与记忆、旋臂都无关的一层「星沙」,只为把运动画出来)。
+   * 八成初始落在旋臂上,所以刚开始盘面还是那个四臂星系;差速把它们陆续甩开后,
+   * 会慢慢铺成均匀的一层 —— 这变化是单向、几十秒尺度的,不像「呼吸式剪切」
+   * 那样来回摆,也不会把旋臂搅糊:它们是点,不携带形状。 */
+  _flow() {
+    if (this.flowParts) return this.flowParts;
+    let seed = 20261224;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const out = [];
+    for (let i = 0; i < FLOW_COUNT; i += 1) {
+      const r = 0.06 + Math.pow(rand(), 0.85);
+      if (r > 1.0) continue;
+      let pr = r;
+      let theta = rand() * Math.PI * 2;
+      if (rand() < 0.8) {
+        const w = this._wavePoint(r, rand);
+        pr = Math.min(1.0, w.r);
+        theta = w.theta;
+      }
+      out.push({
+        r: pr,
+        theta0: theta,
+        z: (rand() - 0.5) * 0.09 * Math.max(0.25, 1 - pr),
+        a: 0.14 + rand() * 0.26,
+        tint: starTint(pr, rand()),
+        // 角速度只和半径有关,建一次就够 —— 每帧再算 1400 次 Math 没必要。
+        om: 0,
+      });
+    }
+    for (const p of out) {
+      p.om = FLOW_RATE * (FLOW_FLOOR + (1 - FLOW_FLOOR) * vortexShape(p.r));
+    }
+    this.flowParts = out;
+    return out;
+  }
+
+  /** 按 色 × alpha 分桶,只做一次分组(粒子集合是固定的,每帧分组纯属浪费)。 */
+  _flowGroups() {
+    if (this.flowGroups) return this.flowGroups;
+    const groups = new Map();
+    for (const p of this._flow()) {
+      // alpha 量化成 4 档:1400 条线段分 20 组画,批次少、观感上仍是一层层深浅
+      const b = clamp(Math.floor(((p.a - 0.14) / 0.26) * 3.999), 0, 3);
+      const key = p.tint * 4 + b;
+      let grp = groups.get(key);
+      if (!grp) {
+        grp = { tint: p.tint, b, list: [] };
+        groups.set(key, grp);
+      }
+      grp.list.push(p);
+    }
+    this.flowGroups = [...groups.values()];
+    return this.flowGroups;
+  }
+
+  /** 画示踪流线。用「一条极短的线段」而不是一个点:点在静止背景上像噪点或闪烁,
+   * 短线段才读得出**运动方向**;长度正比于角速度,于是内圈拖得长、外圈拖得短。
+   *
+   * 相位直接吃 this.shearT(**不经过 tanh**)—— 被 _shear() 包住的话,静态层
+   * 一饱和,这层就跟着一起定格,又回到「画面不动」。shearT 本身是无界的有符号
+   * 相位,只单向累加,所以示踪粒子永远朝一个方向走、绝不回摆。 */
+  _drawFlow(g) {
+    const groups = this._flowGroups();
+    if (!groups.length) return;
+    const ox = this._ox ?? 0;
+    const oy = this._oy ?? 0;
+    const phase = this.shearT;
+    const rate = this.autoRotateSpeed;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
+    for (const grp of groups) {
+      g.strokeStyle = 'rgba(' + STAR_RGB[grp.tint] + ',' + (0.12 + 0.085 * grp.b).toFixed(3) + ')';
+      g.lineWidth = 0.9 + 0.3 * grp.b;
+      g.beginPath();
+      for (const p of grp.list) {
+        const om = p.om;
+        const th = p.theta0 - om * phase;
+        // 拖尾 = 角速度 × 一个固定时长,于是「内快外慢」直接画成「内长外短」
+        const tail = om * rate * FLOW_TAIL_T;
+        const a = this._project(p.r, th, p.z);
+        const b = this._project(p.r, th + tail, p.z);
+        g.moveTo(a.x + ox, a.y + oy);
+        g.lineTo(b.x + ox, b.y + oy);
+      }
+      g.stroke();
+    }
+    g.restore();
   }
 
   /** 连线:跟着两端的环一起转,所以只能每帧画。只留最强的那批,否则盘面被网格糊住。 */
