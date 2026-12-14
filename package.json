@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.37",
+  "version": "0.1.38",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -28,8 +28,7 @@
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-settings-plugins"
+        "@deepseek-ai/dsh-client-ui-slots"
       ]
     }
   },
@@ -55,7 +54,7 @@
   },
   "engines": {
     "node": ">=22.16.0",
-    "dsh": ">=0.1.0-rc.2 <0.3.0-0"
+    "dsh": ">=0.1.0-rc.2"
   },
   "keywords": [
     "dsh",
@@ -77,8 +76,8 @@
     "@deepseek-ai/dsh-client-ui-layout": "*",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "@deepseek-ai/dsh-home-paths": ">=0.1.0-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.1.0-rc.2 <0.3.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.1.0-rc.2",
+    "@deepseek-ai/dsh-llm": ">=0.1.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "peerDependenciesMeta": {
@@ -103,8 +102,8 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "~3.18.5",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0"

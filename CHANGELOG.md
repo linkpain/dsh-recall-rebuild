@@ -8,6 +8,20 @@
 
 （暂无）
 
+## [0.1.38] - 2026-12-14
+
+只有元数据,运行时逻辑一行未动 —— `src/`、`dist/`、`lib/` 与 0.1.37 逐字节相同。
+
+### Fixed
+
+- **`engines.dsh` 上界把 DSH 0.3.0-rc.1 关在门外**。区间原是 `">=0.1.0-rc.2 <0.3.0-0"`,而 `<0.3.0-0` 按 semver 不含任何 0.3.0 预发布版;宿主启动时按 `engines` 做版本闸门,不合格就整包跳过,表现是插件卡片写着「✓ 已安装」但功能全不出现。改为 `">=0.1.0-rc.2"`(上界摘掉),`package.json` 的 `engines` 与两个 pnpm peer 区间(`@deepseek-ai/dsh-home-paths`、`@deepseek-ai/dsh-llm`)同步放宽。
+- **`dsh.plugin.json` 与 `package-lock.json` 带 UTF-8 BOM**。清单首字节是 `EF BB BF`,严格的 JSON 解析器会直接报错;两个文件都改成无 BOM 的 UTF-8(首字节 `7B`)。清单里还顺带补了缺失的 `description.zh`,与 `description.en` 成对。
+- `devDependencies` 里的 `@deepseek-ai/dsh-home-paths`、`@deepseek-ai/dsh-llm` 从 `0.2.1-rc.3` 升到 `0.3.0-rc.1`,与当前宿主的 kernel 版本对齐(仅类型检查用,不改变运行产物)。
+
+### Changed
+
+- `package.json` 的 `dsh.client.inject` 去掉 `@deepseek-ai/dsh-client-ui-settings-plugins`:全仓(`lib/client.js`、`dist/*.js`、`ui/`)对它零引用,留着只是多余声明的加载约束。
+
 ## [0.1.37] - 2026-12-09
 
 ### Added
