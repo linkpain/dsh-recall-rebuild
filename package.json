@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.38",
+  "version": "0.1.39",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -102,8 +102,8 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-llm": "0.2.1-rc.3",
     "@deepseek-ai/schemastery": "~3.18.5",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0"

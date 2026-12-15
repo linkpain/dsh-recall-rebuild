@@ -8,6 +8,15 @@
 
 （暂无）
 
+## [0.1.39] - 2026-12-15
+
+只有元数据，运行时逻辑一行未动。
+
+### Fixed
+
+- **CI 的 `npm install` 在 `ERESOLVE` 上直接失败**。0.1.38 把 `devDependencies` 里的 `@deepseek-ai/dsh-home-paths`、`@deepseek-ai/dsh-llm` 升到 `0.3.0-rc.1`（其 peer 要求 `@deepseek-ai/cordis ~4.2.0`、`@deepseek-ai/schemastery ~3.20.0`），但 `package-lock.json` 里仍是 `0.2.1-rc.3`（cordis `4.0.5`、schemastery `3.18.5`），`npm ci/install` 解析依赖树时直接报错，两个 Node 版本的 CI 都在第 4 步 `npm install` 挂掉。现把这两个 devDependency 回退到 `0.2.1-rc.3`，与 lock、与本机 DSH 0.1.0-rc.6 运行时（cordis 4.0.1）对齐。
+- `.github/workflows/ci.yml` 的工作区内容一直是「17 sources」，但仓库里提交的版本还写着「16 sources」，两者在 `git status` 里被 stat 缓存掩盖、显示为干净。这次顺带把 17 sources 的真实内容提交进仓库。
+
 ## [0.1.38] - 2026-12-14
 
 只有元数据,运行时逻辑一行未动 —— `src/`、`dist/`、`lib/` 与 0.1.37 逐字节相同。
