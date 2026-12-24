@@ -115,9 +115,14 @@ export async function apply(ctx: Context, rawConfig: RecallRebuildConfig): Promi
       logger,
     ),
     enabled: config.observability.logEnabled,
+    statsEnabled: config.observability.statsEnabled,
     includeFragments: config.observability.includeFragments,
     retainDays: config.observability.retainDays,
     logger,
+  });
+
+  ctx.effect(() => () => {
+    if (obsLog.snapshot().rounds > 0) obsLog.flushStats();
   });
 
   // 睡眠巩固层(长期记忆子系统):自己的目录,底层记忆库保持只读

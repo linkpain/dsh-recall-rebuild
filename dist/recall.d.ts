@@ -1,26 +1,3 @@
-/**
- * agent/pre-step 注入控制:在每次模型推理前,
- * 1) 用会话末尾消息构建召回查询;
- * 2) 只读检索记忆库;
- * 3) LLM 重建为回忆片段;
- * 4) 以 user 消息形式注入,且**只追加在消息批次末尾**。
- *
- * 为什么必须是「末尾追加」而不是「头部插入」:
- * 提示词缓存按**逐字节前缀**命中。本 step 的批次(claimed + runtime-context)会被宿主原样
- * 追加进会话历史,于是下一次请求的前缀 = 上一次请求的 messages + 本次新消息。注入若插在
- * 头部(旧实现 `[injection, ...decision.messages]`),两个 step 的公共前缀长度直接归零,
- * 整段历史缓存每轮全废;插在中间(旧 replace 就地改写)则从改写点起截断前缀,代价同样巨大。
- * 追加到末尾时只有最后一条在变,前面所有历史逐字节不变 —— 这是唯一对缓存友好的位置。
- * 追加进去的注入本身会进入历史;下一轮注入的请求前缀仍以上一轮(含旧注入)开头,照样命中,
- * 只是回收不了「自己上一次注入」那一小段(约 1KB),属于可接受的固定成本。
- *
- * 与 dsh-prime-memory 的错开策略:
- * - source.kind 用 v4 语义 'plugin:recall-rebuild'(vs prime 的 'plugin:memory');
- * - strategy=replace:仅当本 step 批次里已存在**本插件自己**的注入(同 step 重试)时原位替换,
- *   位置不变、长度通常不变,前缀几乎无损;
- * - strategy=append:无条件追加新的一条。
- * 旧实现会去「原位替换其它插件的召回」,那等于改写历史中部的字节,是缓存杀手,已废弃。
- */
 import type { Context } from '@deepseek-ai/cordis';
 import type { RecallRebuildConfig } from './config.js';
 import { type RebuildFailureReason } from './rebuild.js';
@@ -89,18 +66,8 @@ export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: R
  * 于是默认改成 'raw'(0 等待 + 原文直出),同时保留 'wait'/'skip' 给愿意换的人。
  */
 export declare function prefetchFallbackMode(cfg: RecallRebuildConfig): 'raw' | 'wait' | 'skip';
-/** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
-export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null): string;
-/**
- * 近似命中:同一用户、足够新、且候选记忆重叠度够高时,复用上一次预取。
- *
- * 为什么需要这一档:候选 id 集合每轮都在变(实测相邻两轮 Jaccard 中位 0.67、
- * 只有 35% 完全相同),严格按 id 集合匹配的命中率上限就是那个 35%。
- * 若 miss 一律回落到阻塞式重建,绝大多数轮次又要干等 6 秒 —— 这正是预取要消除的东西。
- * 近似命中用「同一批候选的绝大部分」换 0 等待:重叠度 ≥30% 说明讲的是同一件事,
- * 重建出的回忆即使依据略旧也仍然切题;同时照常为**精确键**排一次后台重建,
- * 让下一轮能落到第一档。
- */
+export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null, scope?: string): string;
+/** 只在候选增加且旧依据完整保留时复用。编辑、删除或过滤掉任何依据均需重建。 */
 export declare const PREFETCH_APPROX_TTL_MS: number;
 export declare const PREFETCH_APPROX_OVERLAP = 0.2;
 /** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */

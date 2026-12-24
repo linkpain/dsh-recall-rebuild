@@ -21,6 +21,7 @@
  * - strategy=append:无条件追加新的一条。
  * 旧实现会去「原位替换其它插件的召回」,那等于改写历史中部的字节,是缓存杀手,已废弃。
  */
+import { createHash } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { RecallRebuildConfig } from './config.js';
@@ -181,15 +182,12 @@ export function buildRecallQuery(messages: MsgLike[] | undefined, cfg: RecallReb
  * 代价是记忆滞后一轮 —— 实测相邻两轮的召回碎片重合度中位 20%,「上一轮想到的」
  * 大多也是「这一轮要想到的」;而省下的是每轮 7 秒的硬等待。
  *
- * 缓存键 = 用户键 + 候选记忆 id 集合(排序后):查询文本几乎从不重复(实测 0/38),
- * 但 id 集合有 **49%** 命中(72 轮线上日志复核;相邻两轮 id 集合 Jaccard 中位 0.67、
- * 35% 完全相同),同一批候选没必要重复花一次 LLM。
+ * 缓存按插件实例、agent、用户和候选内容版本隔离。
  *
  * TTL 取 30 分钟而不是 10 分钟:线上相邻两轮间隔中位 9.1 分钟、p90 55.6 分钟,
  * 10 分钟窗口会让「同一批候选」在多半轮次里已经过期 —— 缓存看起来在,实际命中不了。
  *
- * 预取未命中时不再「本轮直接放弃」:降级为当轮阻塞式重建(见 pre-step 里的说明),
- * 否则一次 miss 就意味着这一轮彻底没有注入。
+ * 默认未命中时先注入原文，同时后台预取。
  * rebuild.prefetch=false 可退回纯阻塞式重建(当轮记忆当轮可见)。
  */
 const PREFETCH_MAX_ENTRIES = 24;
@@ -220,10 +218,17 @@ export function prefetchFallbackMode(cfg: RecallRebuildConfig): 'raw' | 'wait' |
   return mode === 'wait' || mode === 'skip' ? mode : 'raw';
 }
 
-/** 预取缓存键:同一批候选记忆 + 同一个用户 = 同一次重建。 */
-export function prefetchKey(memories: MemoryRecord[], userKey: string | null): string {
-  const ids = memories.map((m) => m.id).sort();
-  return `${userKey ?? ''}\u0000${ids.join(',')}`;
+let registrationId = 0;
+
+// 对重建提示词实际使用的字段取指纹，避免在缓存键中保留原文。
+function memoryVersion(m: MemoryRecord): string {
+  return createHash('sha256')
+    .update(JSON.stringify([m.id, m.content, m.type, m.sceneName]))
+    .digest('hex');
+}
+
+export function prefetchKey(memories: MemoryRecord[], userKey: string | null, scope = ''): string {
+  return JSON.stringify([scope, userKey, memories.map(memoryVersion).sort()]);
 }
 
 /** 取预取结果;过期即丢弃(过期缓存比没有更危险:它对应的是很久以前的话题)。 */
@@ -237,48 +242,28 @@ function takePrefetch(key: string): { text: string; sourceIds: string[]; truncat
   return { text: hit.text, sourceIds: hit.sourceIds, truncated: hit.truncated };
 }
 
-/**
- * 近似命中:同一用户、足够新、且候选记忆重叠度够高时,复用上一次预取。
- *
- * 为什么需要这一档:候选 id 集合每轮都在变(实测相邻两轮 Jaccard 中位 0.67、
- * 只有 35% 完全相同),严格按 id 集合匹配的命中率上限就是那个 35%。
- * 若 miss 一律回落到阻塞式重建,绝大多数轮次又要干等 6 秒 —— 这正是预取要消除的东西。
- * 近似命中用「同一批候选的绝大部分」换 0 等待:重叠度 ≥30% 说明讲的是同一件事,
- * 重建出的回忆即使依据略旧也仍然切题;同时照常为**精确键**排一次后台重建,
- * 让下一轮能落到第一档。
- */
-// 门槛用 76 轮真实日志回放标定过(按当前实现模拟各档命中率):
-//   0.3 / 10 分钟  → 精确 31.6% + 近似 7.9%,剩 60.5% 要回落到阻塞重建;
-//   0.2 / 20 分钟  → 精确 31.6% + 近似 21.1%,只剩 47.4% 阻塞。
-// 再往下放宽(0.15 / 30 分钟)只多换 2.6 个百分点,却会把「只有边缘几条重合」
-// 的旧重建也当成命中 —— 那种回忆讲的是上一个话题,注入错内容比多等 6 秒更糟。
+/** 只在候选增加且旧依据完整保留时复用。编辑、删除或过滤掉任何依据均需重建。 */
 export const PREFETCH_APPROX_TTL_MS = 20 * 60_000;
 export const PREFETCH_APPROX_OVERLAP = 0.2;
 
-function takeApproxPrefetch(
-  userKey: string | null,
-  memories: MemoryRecord[],
-): { text: string; sourceIds: string[]; truncated?: boolean } | undefined {
-  if (prefetchCache.size === 0 || memories.length === 0) return undefined;
+function takeApproxPrefetch(key: string): PrefetchEntry | undefined {
+  if (!prefetchCache.size) return;
+  const [scope, user, versions] = JSON.parse(key) as [string, string | null, string[]];
+  const current = new Set(versions);
   const now = Date.now();
-  const ids = new Set(memories.map((m) => m.id));
-  const prefix = `${userKey ?? ''}\u0000`;
   let best: PrefetchEntry | undefined;
-  let bestOverlap = 0;
-  for (const [k, v] of prefetchCache) {
-    if (!k.startsWith(prefix)) continue;
-    if (now - v.at > PREFETCH_APPROX_TTL_MS) continue;
-    let inter = 0;
-    for (const id of v.sourceIds) if (ids.has(id)) inter += 1;
-    const union = ids.size + v.sourceIds.length - inter;
-    const overlap = union > 0 ? inter / union : 0;
-    if (overlap > bestOverlap) {
-      bestOverlap = overlap;
-      best = v;
+  let bestSize = 0;
+  for (const [cachedKey, entry] of prefetchCache) {
+    if (now - entry.at > PREFETCH_APPROX_TTL_MS) continue;
+    const [owner, cachedUser, old] = JSON.parse(cachedKey) as [string, string | null, string[]];
+    if (owner !== scope || user !== cachedUser || old.length < current.size * PREFETCH_APPROX_OVERLAP) continue;
+    if (!old.every((version) => current.has(version))) continue;
+    if (old.length > bestSize || (old.length === bestSize && entry.at > (best?.at ?? 0))) {
+      best = entry;
+      bestSize = old.length;
     }
   }
-  if (!best || bestOverlap < PREFETCH_APPROX_OVERLAP) return undefined;
-  return { text: best.text, sourceIds: best.sourceIds, truncated: best.truncated };
+  return best;
 }
 
 /**
@@ -300,24 +285,17 @@ function schedulePrefetch(
       const diag: RebuildDiagnostics = {};
       const r = await rebuildMemory(ctx, memories, query, cfg.rebuild, undefined, logger, diag);
       if (!r || !r.text) {
-        // 把失败原因留给下一轮:下一轮 miss 时日志能说清「是超时还是模型返回空」。
-        // 只保留最近一条(24 个缓存位最多也就 24 条),用 Map 天然去重。
-        if (diag.reason) prefetchFailures.set(key, diag.reason);
+        if (diag.reason) {
+          prefetchFailures.set(key, diag.reason);
+          if (prefetchFailures.size > PREFETCH_MAX_ENTRIES) {
+            const first = prefetchFailures.keys().next().value;
+            if (first !== undefined) prefetchFailures.delete(first);
+          }
+        }
         return;
       }
       prefetchFailures.delete(key);
-      prefetchCache.set(key, { text: r.text, sourceIds: r.sourceIds, at: Date.now(), truncated: r.truncated });
-      if (prefetchCache.size > PREFETCH_MAX_ENTRIES) {
-        let oldestKey: string | undefined;
-        let oldestAt = Number.POSITIVE_INFINITY;
-        for (const [k, v] of prefetchCache) {
-          if (v.at < oldestAt) {
-            oldestAt = v.at;
-            oldestKey = k;
-          }
-        }
-        if (oldestKey !== undefined) prefetchCache.delete(oldestKey);
-      }
+      if (!r.partial) rememberPrefetch(key, r);
     } catch (err) {
       logger.warn(`[recall-rebuild] 预取重建失败(不影响对话): ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -394,6 +372,10 @@ export function rememberInjected(agentKey: string, ids: string[], now: number): 
   if (!agentKey || ids.length === 0) return;
   let bucket = recentInjected.get(agentKey);
   if (!bucket) {
+    // 用户和实例切换会创建独立桶，清除闲置作用域。
+    for (const [key, entries] of recentInjected) {
+      if (![...entries.values()].some((at) => now - at <= DEDUPE_TTL_MS)) recentInjected.delete(key);
+    }
     bucket = new Map<string, number>();
     recentInjected.set(agentKey, bucket);
   }
@@ -539,7 +521,7 @@ function buildInjectionMessage(
 /**
  * 睡眠巩固层召回:把 active 巩固条目并入检索结果(高置信稳定记忆),
  * 命中条目 → touch(越用越稳)+ 联想扩散(附加强关联主题片段)。
- * 受用户隔离约束:userKey 为空(null)的条目共享可见;strict 模式只收当前用户。
+ * 受用户隔离约束:IM 不复用旧版本可能混入多人碎片的无主巩固条目。
  */
 function mergeConsolidated(
   memories: MemoryRecord[],
@@ -561,7 +543,7 @@ function mergeConsolidated(
     // 所以既要单独配额,也要排在直取条目之后参与竞争。
     const diffused: { rec: MemoryRecord; hop: number; score: number }[] = [];
     // 本轮命中的巩固条目 id:收集起来一次性落盘(见 ConsolidatedStore.touchMany)
-    const touched: string[] = [];
+    const touched = new Set<string>();
     // 休眠条目的复活线索:与当前召回碎片足够相似 = 它「又被提起了」。
     // 缺了这一步,dormant 就是单向的 —— 召回侧只遍历 active,休眠条目永远拿不到
     // touch,也就永远醒不过来。相似度用零依赖的字符 2-gram Jaccard,与聚类同源。
@@ -571,8 +553,7 @@ function mergeConsolidated(
     const REVIVE_MAX_INJECT = 2;
     const revivedIds: string[] = [];
     for (const m of consolidated.list()) {
-      if (m.userKey !== null && m.userKey !== userKey) continue; // 归属他人(当前用户存在时)
-      if (cfg.user.isolation === 'strict' && m.userKey === null && userKey !== null) continue;
+      if (m.userKey !== userKey && !(cfg.user.isolation === 'off' && m.userKey === null)) continue;
       // 状态判定集中在 decideInjection:superseded 永不注入也永不唤醒,
       // dormant 要靠「又被提起」的证据复活,active 也要过相关性闸门才进。
       const decision = decideInjection(
@@ -597,7 +578,7 @@ function mergeConsolidated(
       // 对沉睡条目就等于唤醒 —— 所以绝不能无差别 touch 整份列表。
       // 「被用上」= 注入了,或被唤醒(revived 但受 maxInject 限流没进的那几条也醒了)。
       if (!decision.inject && !decision.revived) continue;
-      touched.push(m.id);
+      if (decision.revived) touched.add(m.id);
       if (!decision.inject) continue;
       // priority 跟着相关性走,不再恒为 10:恒 10 会让「用户喜欢喝咖啡」这类
       // 与当前话题无关的条目永远排在最前,而真正切题的碎片 priority 是 0。
@@ -619,7 +600,7 @@ function mergeConsolidated(
       for (const l of linked) {
         const lm = consolidated.get(l.id);
         // 联想只带 active:被取代的旧事实不能借「联想」还魂
-        if (!lm || lm.status !== 'active') continue;
+        if (!lm || lm.status !== 'active' || lm.userKey !== m.userKey) continue;
         diffused.push({
           rec: {
             id: lm.id,
@@ -635,8 +616,6 @@ function mergeConsolidated(
         });
       }
     }
-    // 一次写入代替「每条一次全量 JSON 重写」
-    if (touched.length > 0) consolidated.touchMany(touched, now, forgetOpts);
     if (revivedIds.length > 0) {
       logger.info(`[recall-rebuild] 唤醒休眠记忆 ${revivedIds.length} 条(本轮碎片与其高度相关)`);
     }
@@ -663,6 +642,7 @@ function mergeConsolidated(
       if (out.length >= maxSlots || consolCap <= 0) break;
       if (chosen.has(c.rec.id)) continue;
       out.push(c.rec);
+      touched.add(c.rec.id);
       chosen.add(c.rec.id);
       consolCap -= 1;
     }
@@ -686,6 +666,7 @@ function mergeConsolidated(
         chosen.add(m.id);
       }
     }
+    if (touched.size) consolidated.touchMany([...touched], now, forgetOpts);
     return out.sort(byScoreDesc);
   } catch (err) {
     logger.warn(
@@ -713,6 +694,7 @@ export function registerRecallRebuild(
       opts?: { prepend?: boolean },
     ): unknown;
   }
+  const instance = ++registrationId;
   const emitter = ctx as unknown as PreStepEmitter;
   emitter.on(
     'agent/pre-step',
@@ -731,7 +713,7 @@ export function registerRecallRebuild(
         if (!query) return decision;
         // 提取当前 IM 用户键(桌面/无法识别 → null → 不做隔离)
         const userKey = namespaces
-          ? extractUserKey(decision.messages.map(msgText), cfg.user.sourceTagPattern)
+          ? extractUserKey(decision.messages.filter((m) => m.source?.kind === 'user').map(msgText).reverse(), cfg.user.sourceTagPattern)
           : null;
         let memories = store.search(query, cfg.rebuild.maxResults);
         const logBase = () => ({
@@ -773,17 +755,17 @@ export function registerRecallRebuild(
           memories = mergeConsolidated(memories, consolidated, userKey, cfg, logger);
         }
         // 跨轮去重:刚注入过的候选让位(不丢弃),避免每轮都刷同一段回忆
-        const agentKey = payload.agent?.id ?? '';
+        const agentKey = JSON.stringify([instance, payload.agent?.id ?? '', userKey]);
         memories = demoteRecentlyInjected(memories, agentKey, Date.now());
         // 三档取数,越往后代价越高:
         //   1) 精确命中预取 → 0 等待(记忆滞后一轮);
-        //   2) 近似命中(同一批候选的重叠度 ≥30%)→ 同样 0 等待,同时为精确键排后台预取;
+        //   2) 近似命中(旧依据完整保留)→ 同样 0 等待,同时为精确键排后台预取;
         //   3) 都没有 → 按 prefetchFallbackMode 决定:默认 'raw' 直接把原文碎片顶上去
         //      (0 等待);'wait' 是当轮阻塞重建(限 prefetchFallbackTimeoutMs);
         //      'skip' 是空一轮。重建失败/太短则退到 4)原文碎片注入。
         // 旧实现只有 1) 和「直接放弃」两档,于是一次 miss 就等于这一轮彻底没有记忆 ——
         // 线上实测注入率因此从 93% 掉到 15%。
-        const cacheKey = prefetchKey(memories, userKey);
+        const cacheKey = prefetchKey(memories, userKey, agentKey);
         let rebuilt: RebuildResult | undefined;
         let rebuiltFrom: 'prefetch' | 'inline' | 'raw' | 'raw-prefetch' | 'fallback' | undefined;
         // 当轮阻塞重建的计时诊断:ttftMs(首字)/genMs(生成)/chars(产出)一起写进日志。
@@ -807,7 +789,7 @@ export function registerRecallRebuild(
             // 上一轮后台预取若失败了,这里能读到原因(超时/模型返回空/调用报错)。
             // 读走即删:一个键的失败只解释一次 miss,不该在后续每轮都重复报同一句。
             const failReason = takePrefetchFailure(cacheKey);
-            const approx = takeApproxPrefetch(userKey, memories);
+            const approx = takeApproxPrefetch(cacheKey);
             if (approx) {
               rebuilt = approx;
               rebuiltFrom = 'prefetch';

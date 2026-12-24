@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.39",
+  "version": "0.1.40",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -49,7 +49,7 @@
     "test:eval": "node scripts/eval-recall.mjs",
     "test:consolidate": "node scripts/eval-consolidate.mjs",
     "test:sources": "npm run build && node scripts/verify-sources.mjs",
-    "test:all": "npm run test && npm run test:eval && npm run test:consolidate",
+    "test:all": "npm run test && node scripts/verify-sources.mjs && npm run test:eval && npm run test:consolidate && node scripts/verify-sea.mjs && node scripts/verify-lifecycle.mjs",
     "prepack": "npm run build"
   },
   "engines": {

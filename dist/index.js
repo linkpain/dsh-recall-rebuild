@@ -79,9 +79,14 @@ export async function apply(ctx, rawConfig) {
     const obsLog = new RebuildLogger({
         logDir: resolveDir(config.observability.logDir, ['recall-rebuild', 'logs'], '请在 config.observability.logDir 显式指定日志目录', logger),
         enabled: config.observability.logEnabled,
+        statsEnabled: config.observability.statsEnabled,
         includeFragments: config.observability.includeFragments,
         retainDays: config.observability.retainDays,
         logger,
+    });
+    ctx.effect(() => () => {
+        if (obsLog.snapshot().rounds > 0)
+            obsLog.flushStats();
     });
     // 睡眠巩固层(长期记忆子系统):自己的目录,底层记忆库保持只读
     const consolidated = new ConsolidatedStore(resolveDir(config.consolidate.dir, ['recall-rebuild', 'consolidated'], '请在 config.consolidate.dir 显式指定巩固层目录', logger), logger);

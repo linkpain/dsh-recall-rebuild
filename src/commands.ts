@@ -2,7 +2,7 @@
  * 巩固层交互命令(/recall-rebuild ...)。
  *
  * 让用户能像「管理自己的记忆」一样管理巩固层:
- * - list —— 查看长期记忆(受 IM 用户隔离约束,--all 显示全部);
+ * - list —— 查看长期记忆(受 IM 用户隔离约束);
  * - now —— 立即触发一次睡眠巩固(绕过最短间隔,离线任务语义);
  * - edit <id> <新内容> —— 修正一条记忆的内容(人也会记错、改口);
  * - forget <id> —— 主动删除一条记忆(与被动遗忘不同,这是显式操作);
@@ -49,21 +49,16 @@ export function parseCommandLine(rawInput: string): CommandArgs {
   return { sub, args: rest, all: rest.includes('--all') };
 }
 
-/**
- * 可见性过滤(与召回隔离同一套规则,但命令是管理视图):
- * - userKey 为 null(桌面/识别不到)或 isolation=off → 全部可见;
- * - 否则只显示「当前用户 + 无主(null)」的条目;
- * - all=true 时忽略隔离显示全部(带归属标注由 formatList 处理)。
- */
+/** 识别到 IM 用户时，--all 也不能扩大其访问范围。 */
 export function visibleMemories(
   consolidated: ConsolidatedStore,
   userKey: string | null,
   isolation: 'off' | 'auto' | 'strict',
-  all: boolean,
+  _all: boolean,
 ): ConsolidatedMemory[] {
   const allMems = consolidated.list();
-  if (all || userKey === null || isolation === 'off') return allMems;
-  return allMems.filter((m) => m.userKey === null || m.userKey === userKey);
+  if (userKey === null || isolation === 'off') return allMems;
+  return allMems.filter((m) => m.userKey === userKey);
 }
 
 const TYPE_LABEL: Record<ConsolidatedMemory['type'], string> = {
@@ -104,7 +99,7 @@ export function formatMemoryList(
   }
   if (mems.length === 0) lines.push('(巩固层还没有条目——多聊几轮后,碎片会在空闲时沉淀为长期记忆)');
   if (!opts.all && opts.userKey !== null) {
-    lines.push(`(隔离视图:仅显示当前用户${opts.userKey}与共享记忆;--all 查看全部)`);
+    lines.push(`(隔离视图:仅显示当前用户${opts.userKey})`);
   }
   return lines.join('\n');
 }
@@ -168,6 +163,9 @@ export function registerRecallRebuildCommands(
         const userKey =
           extractUserKey(recentUserTexts(invocation.agent, 8), cfg.user.sourceTagPattern) ?? null;
         const { sub, args, all } = parseCommandLine(invocation.rawInput);
+        if (userKey !== null && cfg.user.isolation !== 'off' && (sub === 'now' || sub === 'normalize')) {
+          return { kind: 'error' as const, text: '全局巩固管理请在桌面会话中执行。' };
+        }
         switch (sub) {
           case 'now': {
             if (!cfg.consolidate.enabled) {
@@ -181,7 +179,7 @@ export function registerRecallRebuildCommands(
             return {
               kind: 'success' as const,
               text:
-                `睡眠巩固已执行:处理 pending ${result.pending} 条,` +
+                `睡眠巩固已执行:开始时待处理 ${result.pending} 条，当前剩余 ${consolidated.pending().length} 条，` +
                 `产出 ${result.entries} 条新记忆,${result.decayed} 条进入 dormant,` +
                 `${result.revived} 条唤醒,${result.superseded} 条被新记忆取代,` +
                 `${result.reinforced} 次重复观察强化` +
@@ -190,7 +188,7 @@ export function registerRecallRebuildCommands(
           }
           case 'list': {
             const mems = visibleMemories(consolidated, userKey, cfg.user.isolation, all);
-            return { kind: 'success' as const, text: formatMemoryList(mems, { userKey, all, now: Date.now() }) };
+            return { kind: 'success' as const, text: formatMemoryList(mems, { userKey, all: userKey === null || cfg.user.isolation === 'off', now: Date.now() }) };
           }
           case 'edit': {
             const id = args[0];

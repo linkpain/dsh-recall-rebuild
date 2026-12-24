@@ -52,9 +52,9 @@ export const recallRebuildSchema = Schema.object({
         sourceTagPattern: Schema.string().default(''),
     }).default({}),
     observability: Schema.object({
-        logEnabled: Schema.boolean().default(true),
+        logEnabled: Schema.boolean().default(false),
         logDir: Schema.string().default(''),
-        includeFragments: Schema.boolean().default(true),
+        includeFragments: Schema.boolean().default(false),
         statsEnabled: Schema.boolean().default(true),
         retainDays: Schema.number().min(0).max(3650).default(30),
     }).default({}),

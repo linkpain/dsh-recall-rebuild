@@ -50,10 +50,29 @@ const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的
 5. 只输出一个 JSON 对象,格式:{"memories":[{"type":"preference","content":"..."}]}
    不要输出任何其他文字。`;
 
-/** 簇内全部碎片归属同一用户 → 条目归属该用户;混合/无主 → null(共享/桌面)。 */
-function unifyUserKey(frags: { userKey: string | null }[]): string | null {
-  const keys = new Set(frags.map((f) => f.userKey).filter((k): k is string => !!k));
-  return keys.size === 1 ? (Array.from(keys)[0] ?? null) : null;
+type Pending = ReturnType<ConsolidatedStore['pending']>;
+
+/** 两级聚类都在用户分区内运行，避免同名 ID 和相似文本跨用户合并。 */
+function groupPending(items: Pending, opts: ConsolidateOptions): Pending[] {
+  const partitions = new Map<string | null, Pending>();
+  for (const item of items) {
+    const owner = item.userKey ?? null;
+    const batch = partitions.get(owner) ?? [];
+    batch.push(item);
+    partitions.set(owner, batch);
+  }
+  const result: Pending[] = [];
+  for (const batch of partitions.values()) {
+    const groups = mergePrefixClusters(
+      clusterize(batch, opts.clusterThreshold, opts.maxCluster),
+      batch, opts.mergePrefixMin ?? 2, opts.maxCluster,
+    );
+    const grouped = new Set(groups.flat());
+    for (const ids of groups) result.push(batch.filter((p) => ids.includes(p.id)));
+    // 短句可能独立表达偏好。不能让被聚类跳过的短句一直占用队列。
+    for (const p of batch) if (!grouped.has(p.id)) result.push([p]);
+  }
+  return result;
 }
 
 async function consolidateText(
@@ -169,23 +188,31 @@ export function runForgetScan(
   return { decayed, revived };
 }
 
-/**
- * 执行一次巩固。返回执行结果;任何失败都不抛错:
- * 无路由/超时/解析失败 → 保留 pending,由调用方继续调度。
- */
+// 手动命令和定时器可能同时触发，同一份队列只消费一次。
+const running = new WeakMap<ConsolidatedStore, Promise<ConsolidationResult>>();
+
 export async function runConsolidation(
+  ...args: Parameters<typeof consolidateOnce>
+): Promise<ConsolidationResult> {
+  const store = args[2];
+  const current = running.get(store);
+  if (current) return current;
+  const job = consolidateOnce(...args);
+  running.set(store, job);
+  try {
+    return await job;
+  } finally {
+    running.delete(store);
+  }
+}
+
+/** nowOverride 用于测试联想边随时间的衰减。 */
+async function consolidateOnce(
   ctx: Context,
   _store: MemoryStore,
   consolidated: ConsolidatedStore,
   opts: ConsolidateOptions,
   logger: LoggerLike,
-  /**
-   * 本次巩固的「当前时刻」,仅供测试注入。
-   *
-   * 生产不传、走 Date.now()。但联想边带半衰期衰减,断言要验证「反复观察 12 轮后
-   * 55 天仍扩散得出来」就必须能推进时钟;若测试只能贴着真实时间跑,这类跨时间
-   * 行为就永远测不到——上一版联想扩散失效正是这样漏过去的。
-   */
   nowOverride?: number,
 ): Promise<ConsolidationResult> {
   if (!opts.enabled) {
@@ -202,17 +229,8 @@ export async function runConsolidation(
     return { produced: false, clusters: 0, entries: 0, decayed: 0, revived: 0, superseded: 0, reinforced: 0, pending: pending.length, evicted: 0, deduped: 0 };
   }
   const items = pending.slice(-opts.maxFragmentsPerRun);
-  const itemViews = items.map((p) => ({ id: p.id, content: p.content }));
-  // 两级聚类:先按相似度(Jaccard ≥ clusterThreshold)分簇,再把「同一主题前缀」的簇并起来。
-  // 只靠第一级会让「用户倾向早睡」和「用户倾向咖啡因敏感」各自成簇 —— 它们共享的
-  // token 只有一个「倾向」,Jaccard 到不了阈值,于是各调一次 LLM、各产一条短句,
-  // 这就是生产库 114 条/天、p50 只有 50 字的直接来源。
-  const clusters = mergePrefixClusters(
-    clusterize(itemViews, opts.clusterThreshold, opts.maxCluster),
-    itemViews,
-    opts.mergePrefixMin ?? 2,
-    opts.maxCluster,
-  );
+  const clusters = groupPending(items, opts);
+  const completed: Pending = [];
   let produced = false;
   const producedIds: string[] = [];
   // 本轮产出的条目(含 type/content/userKey),供改口/强化检测比对
@@ -220,8 +238,7 @@ export async function runConsolidation(
   // 与已有条目几乎重复的产出 → 不新建,改为强化那条已有记忆
   const reinforceIds: string[] = [];
   let reinforced = 0;
-  for (const ids of clusters) {
-    const frags = items.filter((p) => ids.includes(p.id));
+  for (const frags of clusters) {
     if (frags.length === 0) continue;
     let text: string;
     try {
@@ -231,6 +248,7 @@ export async function runConsolidation(
       const timer = setTimeout(() => ac.abort(), opts.timeoutMs);
       try {
         text = await consolidateText(ctx, route, frags.map((f) => f.content), opts, ac.signal);
+        ac.signal.throwIfAborted();
       } finally {
         clearTimeout(timer);
       }
@@ -241,8 +259,15 @@ export async function runConsolidation(
       continue;
     }
     const parsed = parseConsolidationOutput(text ?? '');
-    if (parsed.length === 0) continue;
-    const userKey = unifyUserKey(frags);
+    if (parsed.length === 0) {
+      // 显式空数组表示模型判定没有稳定记忆，格式错误则保留重试。
+      try {
+        const result = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? '');
+        if (Array.isArray(result?.memories) && !result.memories.length) completed.push(...frags);
+      } catch { /* 保留未确认的碎片 */ }
+      continue;
+    }
+    const userKey = frags[0]?.userKey ?? null;
     const sourceIds = frags.map((f) => f.id);
     // 同一簇的多条产出先攒起来,循环后一次性落盘(避免逐条全量重写 memories.json)
     const fresh: Parameters<ConsolidatedStore['upsertMany']>[0] = [];
@@ -285,6 +310,7 @@ export async function runConsolidation(
       produced = true;
     }
     consolidated.upsertMany(fresh);
+    completed.push(...frags);
     // 联想扩散(按簇连边):只有「同一簇」的条目才互为联想,跨簇的两条只是同一轮里
     // 碰巧一起被巩固,并无语义关联,连上就是噪音。
     //
@@ -345,15 +371,14 @@ export async function runConsolidation(
   // 休眠但重新攒够证据(命中抬了 confidence、或用户 edit 过)→ active。
   // 单向扫描会让 dormant 变成不可逆的死亡状态,这里必须两边都算。
   const { decayed, revived } = runForgetScan(consolidated, opts, logger, now);
-  // 只清掉本轮真正处理过的碎片:原先无差别 clearPending 会把超出
-  // maxFragmentsPerRun 的旧碎片一并丢掉(它们既没被巩固,也没机会重试)。
-  consolidated.clearPending(items.map((p) => p.id));
-  consolidated.markRun(now);
   // 落盘前先做容量淘汰:巩固层不是只增不减的日志,它是「早就该忘掉的就不留」的模型。
   // 顺序很重要 —— 必须在 saveAll 之前,否则这一轮新产出的条目会先写进去再被删,
   // 中间态落盘一次等于白写一遍全量 JSON(1200 条时约 600KB)。
   const evicted = consolidated.evictToLimit(opts.maxEntries, now);
-  consolidated.saveAll();
+  // 先持久化结果，再按快照确认。部分失败不推进最小间隔，允许下次调度重试。
+  if (consolidated.saveAll() && completed.length > 0 && consolidated.acknowledgePending(completed)) {
+    if (completed.length === items.length && !consolidated.pending().length) consolidated.markRun(now);
+  }
   // 置信度分布自检:顶格比例过高说明信号又退化成常数了。只告警不改数据 ——
   // 悄悄改分会让「这条记忆有多可信」这件事失去可追溯性。
   const confStat = confidenceStats(consolidated.list());

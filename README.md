@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/github/license/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/stargazers)
 [![DSH](https://img.shields.io/badge/dsh-0.1.0--rc.2%20%E2%80%93%200.2.1--rc.3-4c6ef5)](https://github.com/deepseek-ai/DeepSeek-Harness)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.16.0-339933)](https://nodejs.org)
 
 > **重建式回忆增强插件(DeepSeek Harness)**:不抢存储,只改「回忆的呈现方式」——让助手"想起来了",而不是"念档案"。
 > **Enhancer for DSH memory plugins**: recall that feels like *remembering*, not *quoting a file*.
@@ -41,7 +41,7 @@
 **回忆**
 
 - **生成式重建**:`agent/pre-step` 用会话末尾消息召回碎片,LLM 重建为带语境/情绪/时间感的回忆片段,替代生硬原文注入;
-- **永不阻塞对话**:无记忆库 / 无模型路由 / 超时 / 重建失败,一律静默跳过本轮;
+- **后台预取**：默认未命中时先注入原文，模型在后台生成重建片段。缓存按插件实例、agent、用户和碎片内容区分。近似复用要求所有旧依据仍在且内容未变。
 - **提示词缓存友好**:注入只**追加在消息批次末尾**,不插头部、不改写历史中部——相邻 step 的请求前缀逐字节相同,历史缓存不会被每轮的注入打断;
 - **跨轮不重复念叨**:同一 agent 在 30 分钟内注入过的记忆降到候选末尾(不删除,本轮只有它时仍会注入);
 - **时效衰减**:分数按 `priority × max(0.5, 0.5^(天数/30))` 衰减,半衰期 30 天、下限 0.5——刚说的事优先,旧账不会被彻底压死。
@@ -50,7 +50,7 @@
 
 - **只读增强,零污染**:以 `readOnly` 打开现有记忆库,不重写捕获管线、不写任何数据,装/卸都不影响原插件;
 - **18 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
-- **IM 用户级命名空间隔离**:QQ/微信 多人共用角色时,解析桥接插件注入的 `<dsh_im_source>` sender 信息,把记忆按用户隔离——A 的记忆不会注入给 B;同一人跨会话共享。归属索引写在插件自己的目录,仍不碰底层库;
+- **IM 用户归属**：基于桥接消息和本地索引过滤原始记忆，按用户分别巩固和联想。原始记录的归属依赖观察，限制见下文。
 - **与生态共存不错位**:注入消息 `source.kind='plugin:recall-rebuild'`,不会被 prime-memory 当作新用户消息再次捕获/蒸馏;
 - **零额外运行时依赖**:Node 22+ 内置 `node:sqlite` 读库,安装即用。
 
@@ -64,7 +64,7 @@
 **可见**
 
 - **记忆识海可视化**:侧边栏面板把记忆画成深空点云——点是记忆、线是联想;节点越多边缘越密,几百条之后自己长成一颗大脑。**2D / 3D / 星云三视角**(星云是四臂星系,按半径分 32 环**差速旋转**——盘心比盘边快 1.75 倍,像漩涡而不是整张图在转;静态层缠到 60° 饱和定格之后,还有一层每帧重画的**示踪流线**让盘面继续单向流动)、**原始 / 巩固双数据源**、时间轴回放、搜索高亮、悬停卡片;
-- **重建质量可观测**:每轮写一条 JSONL 审计日志,「原始检索碎片 ↔ 重建后片段」同屏对比 + 注入方式/耗时/跳过原因,零额外注入、零 token 成本;
+- **重建质量可观测**:默认只保存累计统计，可选开启逐轮 JSONL 审计日志,「原始检索碎片 ↔ 重建后片段」同屏对比 + 注入方式/耗时/跳过原因,零额外注入、零 token 成本;
 - **设置页直接改开关**:DSH 设置里多一页「回忆重建」,14 个常用开关可点、可拖数字、可回滚;改动写进插件自己的覆盖层,重启后生效——不用去翻 `cordis.yml`。
 
 **检索**
@@ -75,8 +75,8 @@
 
 前置:
 
-- DeepSeek Harness `>=0.1.0-rc.2 <0.3.0-0`(0.1.x / 0.2.x 全系列,含 rc / alpha);
-- Node ≥ 22.5(需要内置 `node:sqlite`);
+- DeepSeek Harness `>=0.1.0-rc.2`;
+- Node ≥ 22.16.0(需要内置 `node:sqlite`);
 - 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 18 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
 
 ```bash
@@ -183,9 +183,9 @@ flowchart LR
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `logEnabled` | `true` | 每轮重建审计日志开关(JSON Lines,按天滚动) |
+| `logEnabled` | `false` | 每轮重建审计日志开关(JSON Lines,按天滚动) |
 | `logDir` | `''` | 日志目录;空 = `<DSH_HOME>/recall-rebuild/logs` |
-| `includeFragments` | `true` | 日志是否记录原始检索碎片(与重建片段同屏对比);`false` 只记重建结果 |
+| `includeFragments` | `false` | 开启审计日志后，控制是否额外记录查询、原文碎片和原文降级正文。关闭此项时，生成的重建片段、用户键和来源 ID 仍会写入审计日志。 |
 | `statsEnabled` | `true` | 是否写统计文件 `stats.json`(30s 节流) |
 | `retainDays` | `30` | 按天日志保留天数;只删自己命名的 `recall-YYYY-MM-DD.log`。`0` = 永不删除 |
 
@@ -295,7 +295,7 @@ flowchart LR
 
 | 命令 | 作用 |
 | --- | --- |
-| `/recall-rebuild list [--all]` | 查看长期记忆:类型 / 置信度 / 命中次数 / 更新时间;dormant 单独标出。默认只显示当前用户的记忆 + 共享记忆,`--all` 查看全部 |
+| `/recall-rebuild list [--all]` | 查看长期记忆:类型 / 置信度 / 命中次数 / 更新时间;dormant 单独标出。已识别的 IM 用户在隔离模式下只能查看自己的条目 |
 | `/recall-rebuild now` | 立即触发一次睡眠巩固(绕过最短间隔;pending 为空时提示) |
 | `/recall-rebuild edit <id> <新内容>` | 修正一条记忆的内容;改完即抬置信度并回到 `active`,改口能真的救回一条将遗忘的记忆 |
 | `/recall-rebuild forget <id>` | 主动删除一条记忆及其联想边(显式操作,不写底层库) |
@@ -303,7 +303,7 @@ flowchart LR
 | `/recall-rebuild sources` | 列出 18 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
 | `/recall-rebuild help` | 显示用法 |
 
-命令的可见范围与召回隔离是同一套规则:能识别 IM 用户时只能查看/修改「该用户 + 无主共享」的记忆;桌面会话或 `--all` 时不受限。命令名冲突时用 `commands.name` 改名。
+IM 用户在 `auto` 和 `strict` 下只可查看、编辑和删除自己的巩固条目，`--all` 不扩大权限。无主巩固条目（包括旧版可能混合多人的内容）不会注入已识别的 IM 对话。桌面管理视图和 `off` 模式仍可查看全部，执行全局 `now` 和 `normalize`。
 
 ## 记忆识海:把长期记忆画成一颗正在长成的大脑
 
@@ -450,14 +450,14 @@ const tail = om * rate * FLOW_TAIL_T;       // 拖尾长度 ∝ 角速度:内长
 
 1. **有没有重启**:客户端 bundle 只在 DSH 启动时装配,热加载不会补上导航行。
 2. **插件目录里的客户端文件是不是新的**:装完之后跑一次 `node scripts/sync-plugin.mjs`(或重装插件),然后看 profile 下 `node_modules/dsh-recall-rebuild/lib/client.js` 里有没有 `settings.section`。`lib/` 是手写预编译文件、不在 tsc 产物里,同步脚本 0.1.30 之前只镜像 `ui/` 与 `dist/` —— 服务端更新了、客户端还是旧的,表现就是「页面上什么都没有」。
-3. **包清单里有没有声明设置相关的宿主模块**:`package.json` 的 `dsh.client.inject` 必须包含 `@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-slots`、`@deepseek-ai/dsh-client-ui-settings-plugins`。缺了宿主就不会声明 `settings.section` 槽,而插件是「等槽出现才注册」,于是静默地什么都不发生 —— 不报错、不告警,只是少一页。`verify-sea.mjs` 里有三条断言专门盯这个。
+3. **检查设置页依赖**。确认 `dsh.client.inject` 包含 `@deepseek-ai/dsh-client-ui-settings` 和 `@deepseek-ai/dsh-client-ui-slots`。
 
 ## 观测:怎么判断重建是否真的更好
 
-每轮运行后,打开日志目录(`~/.dsh/recall-rebuild/logs/`):
+默认只在 `~/.dsh/recall-rebuild/logs/` 保存累计统计。排查时可开启 `observability.logEnabled`，需要原文对照时再开启 `observability.includeFragments`。日志可能包含私人内容。
 
 - **`recall-YYYY-MM-DD.log`**:每轮一行 JSON,同一轮里 `fragments`(原始检索碎片)与 `rebuilt`(重建后片段)并排——直接对比同一份记忆的两种呈现,自己判断哪种更「像人」;
-- **`stats.json`**:累计轮数 / 命中轮 / 重建成功 / 注入 / 替换数,看重建的覆盖面和替换率。
+- **`stats.json`** 记录累计轮数、命中、注入等指标。从 0.1.40 起，重建成功只统计实际采用的在线或预取重建结果，不含超时残片和原文降级。升级不会重算历史计数。
 
 字段速览:`round` 轮次、`userKey` 当前 IM 用户、`hitCount` 命中数、`memoryIds` 依据记忆 id、`fragments` 原始碎片、`rebuilt` 重建片段、`injection` 注入方式(`replaced` 原位替换了本插件上一版注入 / `appended` 追加在末尾 / `none` 未注入)、`latencyMs` 耗时、`error` 跳过原因。
 
@@ -552,7 +552,7 @@ const tail = om * rate * FLOW_TAIL_T;       // 拖尾长度 ∝ 角速度:内长
 ## 局限(如实声明)
 
 1. **只增强召回/呈现层**:底层库捕获了什么,重建就基于什么;库缺字段(如没有情绪标注)时,重建不会凭空造出它。
-2. **用户隔离是观察式启发式,非底层强隔离**:底层记忆库(prime 等)没有 IM 用户字段,本插件靠「谁在会话中命中过这条记忆,它就归谁」建立归属。因此:`auto` 模式防得住「已明确归属他人」的记忆,防不住「从未被命中过的无主记忆」(它们默认可见,命中后归位);`strict` 模式从零记忆起步,聊过的话题才开始归位。需要强隐私隔离且不介意冷启动时用 `strict`。
+2. **用户归属依靠观察**。原始记忆库通常没有 IM 用户字段，`auto` 下无主原文可能被率先命中的用户看到。`strict` 依赖已建立的归属索引，无法从空索引自动学习。没有可识别身份时按桌面对话处理。对隐私敏感的多人部署，应分离底层记忆库和插件数据目录。
 3. **用户识别依赖桥接插件约定**:优先解析 `<dsh_im_source>` JSON(senderId/chatId/threadId/botId),兜底常见字段(senderId/userId/openid/fromUser);不同桥接字段不同时用 `user.sourceTagPattern` 覆盖。识别不到用户(桌面会话)时不做隔离。
 4. **幻觉受控但非零**:重建 prompt 明确禁止编造碎片外事实,但 LLM 仍有漂移概率;注入标注记忆依据 id 便于审计。需要强事实的场景可关掉重建(`rebuild.enabled=false`)——那时注入的是检索到的原文碎片,不再经过 LLM 改写。
 5. **token 消耗**:每轮召回命中即产生一次重建调用(通常百级 token),由宿主模型路由计费;巩固只在空闲且碎片达标时发生,每次几十~几百 token。
@@ -632,10 +632,10 @@ What it does:
 
 - Opens the existing memory store **read-only**, never writes, never touches the capture pipeline; **18 built-in adapters** cover the popular memory plugins, and `auto` opens **every** detected store and fuses them with RRF instead of picking a single winner;
 - Before every model step, retrieves memory fragments and asks the LLM to **reconstruct** them into contextual, emotionally-toned recollection snippets (using only in-fragment facts — no fabrication);
-- **Per-user memory isolation for IM (QQ/WeChat…)**: parses the `<dsh_im_source>` block IM bridge plugins attach, extracts `senderId`/`chatId`, and keeps each user's memories out of other users' recalls via an ownership index kept in its **own** directory. Modes: `auto` / `strict` / `off`; desktop chats with no detectable user are never filtered;
+- **IM ownership** uses an observed index for raw records. Known IM users have separate consolidation queues and recall only their own consolidated entries in auto and strict modes. Unowned raw records remain visible in auto mode. Use separate stores for sensitive data.
 - Injects via `agent/pre-step` with `source.kind='plugin:recall-rebuild'`, so it is never re-captured by the underlying memory plugin; the injection is always **appended at the tail** of the message batch, so the byte-for-byte prompt prefix of consecutive steps stays intact and prompt caching keeps hitting;
 - **Never blocks a conversation**: missing store, missing model route, timeout or rebuild failure all silently skip the step;
-- **Observable rebuild quality**: every round appends one JSONL audit line (raw fragments vs rebuilt snippet side by side, injection mode / latency / skip reason) plus a throttled `stats.json` — zero extra injection, zero token cost;
+- **Observability** defaults to aggregate statistics. Per-round audit logs and raw fragments require explicit configuration.
 - **Sleep consolidation + associative spreading**: while idle, accumulated fragments are clustered locally, LLM-distilled into stable memories (`stable-fact`/`pattern`/`preference`/`relationship`/`mood`), linked in a spreading-activation graph, and low-confidence long-unused entries decay to `dormant` — recall down-weighting, never deleted, and **reversible**: a dormant entry wakes when later fragments are similar enough, when it gets hit, or when you `edit` it. Link weights decay with a 30-day half-life and spreading goes two hops. When you change your mind ("I live in Hangzhou" → "I live in Chengdu") the new entry **supersedes** the old one — judged by character-subsequence ratio, so a one-slot change is caught where bag-of-words similarity would dilute it. Seeing the same thing again (nearly verbatim) raises the existing entry's confidence instead of creating a near-duplicate;
 - **Manage long-term memories with slash commands**: `/recall-rebuild list [--all]`, `now`, `edit <id> <text>`, `forget <id>`, `sources`, `help` — same isolation rules; silently skipped when the host has no command service;
 - **Zero infra cost**: no GPU/VM — rebuild calls go through the host's existing LLM routing, ~hundreds of tokens per hit; uses only Node's built-in `node:sqlite`.

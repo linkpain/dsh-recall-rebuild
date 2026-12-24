@@ -46,7 +46,7 @@ check('Config 覆盖生效', plugin.Config({ inject: { strategy: 'append' } }).i
 check('Config source 支持 dsh-memory', plugin.Config({ source: 'dsh-memory' }).source === 'dsh-memory');
 check('Config user.isolation 默认 auto', cfg.user.isolation === 'auto' && cfg.user.isolationDir === '');
 check('Config user.isolation 覆盖生效', plugin.Config({ user: { isolation: 'strict' } }).user.isolation === 'strict');
-check('Config observability 默认开启', cfg.observability.logEnabled === true && cfg.observability.includeFragments === true);
+check('Config 默认只保留统计', !cfg.observability.logEnabled && !cfg.observability.includeFragments && cfg.observability.statsEnabled);
 check('Config consolidate 默认开启', cfg.consolidate.enabled === true && cfg.consolidate.minFragments === 40);
 check('Config 巩固节奏被压住(40 碎片 / 8 小时)', cfg.consolidate.minIntervalMs === 28800000, String(cfg.consolidate.minIntervalMs));
 check('Config 重建超时覆盖真实耗时(p50 6.4s)', cfg.rebuild.timeoutMs >= 7000, String(cfg.rebuild.timeoutMs));
@@ -304,6 +304,7 @@ obs.log({
   hitCount: 2,
   memoryIds: ['r1', 'r2'],
   fragments: ['用户喜欢喝冰美式咖啡', '用户养了一只叫煤球的猫'],
+  rebuiltFrom: 'inline',
   rebuilt: '记得你养了只叫煤球的黑猫,平时它一蹭你你就笑。今天是不顺心了吗?',
   injection: 'replaced',
   latencyMs: 850,
@@ -335,7 +336,7 @@ const obsNoFragDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rebuild-obsf-
 const obsNoFrag = new RebuildLogger({ logDir: obsNoFragDir, enabled: true, includeFragments: false, logger });
 obsNoFrag.log({
   userKey: null, isolation: 'off', query: 'q', hitCount: 1, memoryIds: ['x'],
-  fragments: ['不应出现在日志中'], rebuilt: '重建结果', injection: 'appended', latencyMs: 5,
+  fragments: ['不应出现在日志中'], rebuilt: '重建结果', rebuiltFrom: 'inline', injection: 'appended', latencyMs: 5,
 });
 const noFragFile = fs.readdirSync(obsNoFragDir).find((n) => n.endsWith('.log'));
 const noFragLine = JSON.parse(
@@ -474,8 +475,8 @@ cs.load();
 check('cons:巩固库读写', cs.pending().length === 0);
 cs.addPending([{ id: 'r1', content: '用户喜欢喝冰美式咖啡', userKey: 'im:qq:u_alice' }], 50);
 check('cons:pending 累积', cs.pending().length === 1);
-cs.addPending([{ id: 'r1', content: '重复', userKey: null }], 50);
-check('cons:pending 去重', cs.pending().length === 1);
+cs.addPending([{ id: 'r1', content: '用户喜欢喝冰美式咖啡', userKey: 'im:qq:u_alice' }], 50);
+check('cons:pending 同用户去重', cs.pending().length === 1);
 cs.upsert({
   id: 'c_1', userKey: null, type: 'preference', content: '用户喜欢喝冰美式咖啡',
   sourceIds: ['r1'], confidence: 0.6, status: 'active', createdAt: nowMs, updatedAt: nowMs, touchCount: 0,
@@ -981,17 +982,17 @@ cstore.upsert(mkMem('b1', 'im:qq:u_bob', 'stable-fact', '用户打游戏到很�
 cstore.upsert(mkMem('s1', null, 'mood', '共享群聊情绪', 0.5));
 cstore.upsert(mkMem('d1', null, 'stable-fact', '旧记忆', 0.2, 'dormant'));
 check('cmd:off 模式全部可见', visibleMemories(cstore, 'im:qq:u_alice', 'off', false).length === 5);
-check('cmd:auto 只见自己+共享',
-  visibleMemories(cstore, 'im:qq:u_alice', 'auto', false).map((m) => m.id).sort().join(',') === 'a1,a2,d1,s1');
-check('cmd:strict 同 auto 管理视图',
-  visibleMemories(cstore, 'im:qq:u_bob', 'strict', false).map((m) => m.id).sort().join(',') === 'b1,d1,s1');
+check('cmd:auto 排除其他用户和旧版无主条目',
+  visibleMemories(cstore, 'im:qq:u_alice', 'auto', false).map((m) => m.id).sort().join(',') === 'a1,a2');
+check('cmd:strict 只见自己',
+  visibleMemories(cstore, 'im:qq:u_bob', 'strict', false).map((m) => m.id).join(',') === 'b1');
 check('cmd:桌面 null 全部可见', visibleMemories(cstore, null, 'strict', false).length === 5);
-check('cmd:--all 忽略隔离', visibleMemories(cstore, 'im:qq:u_alice', 'strict', true).length === 5);
+check('cmd:--all 不能绕过隔离', visibleMemories(cstore, 'im:qq:u_alice', 'strict', true).length === 2);
 const listText = formatMemoryList(visibleMemories(cstore, 'im:qq:u_alice', 'auto', false), {
   userKey: 'im:qq:u_alice', all: false, now: nowC,
 });
 check('cmd:list 输出含 id/类型/置信', listText.includes('a1') && listText.includes('偏好') && listText.includes('80%'));
-check('cmd:list dormant 标记', listText.includes('dormant'));
+check('cmd:list dormant 标记', formatMemoryList(cstore.list(), { userKey: null, all: true, now: nowC }).includes('dormant'));
 check('cmd:list 隔离提示', listText.includes('隔离视图'));
 check('cmd:remove 删除条目', cstore.remove('a1') === true && cstore.get('a1') === undefined);
 cstore.addLink('a2', 'b1', '同轮巩固');

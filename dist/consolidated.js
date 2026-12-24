@@ -840,9 +840,11 @@ export class ConsolidatedStore {
             const tmp = `${p}.tmp`;
             fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
             fs.renameSync(tmp, p);
+            return true;
         }
         catch (err) {
             this.logger.warn(`[recall-rebuild] 巩固层写 ${file} 失败: ${err instanceof Error ? err.message : String(err)}`);
+            return false;
         }
     }
     /** 上一次加载时执行的数据迁移结果(没迁移过就为 undefined)。 */
@@ -937,9 +939,10 @@ export class ConsolidatedStore {
             ` 起因:旧版每轮误触全部条目,置信度普遍虚高到 0.95、休眠永不触发。`);
     }
     saveAll() {
-        this.writeJson(this.files.memories, [...this.memories.values()]);
-        this.writeJson(this.files.links, this.links);
-        this.writeJson(this.files.meta, this.meta);
+        const memories = this.writeJson(this.files.memories, [...this.memories.values()]);
+        const links = this.writeJson(this.files.links, this.links);
+        const meta = this.writeJson(this.files.meta, this.meta);
+        return memories && links && meta;
     }
     list() {
         return [...this.memories.values()];
@@ -1232,17 +1235,26 @@ export class ConsolidatedStore {
     diffuse(id, opts, now = Date.now()) {
         const out = [];
         const seen = new Set([id]);
+        const origin = this.memories.get(id);
+        const visible = (target) => {
+            if (!origin)
+                return true; // 允许对独立构建的纯图进行离线计算
+            const node = this.memories.get(target);
+            return node?.status === 'active' && node.userKey === origin.userKey;
+        };
         const hop1 = this.strongLinks(id, opts.hop1Min, opts.maxHop1, now);
         for (const e of hop1) {
-            if (seen.has(e.id))
+            if (seen.has(e.id) || !visible(e.id))
                 continue;
             seen.add(e.id);
             out.push({ id: e.id, hop: 1, score: e.effective });
         }
         for (const e of hop1) {
+            if (!visible(e.id))
+                continue;
             const second = this.strongLinks(e.id, opts.hop2Min, opts.maxHop2, now);
             for (const s of second) {
-                if (seen.has(s.id))
+                if (seen.has(s.id) || !visible(s.id))
                     continue;
                 const score = (e.effective * s.effective) / (opts.hop2Min * opts.hop2Min);
                 if (score < opts.minScore)
@@ -1263,17 +1275,35 @@ export class ConsolidatedStore {
     /** 追加 pending 碎片(去重,限量防膨胀)。 */
     addPending(items, max) {
         const cur = this.pending();
-        const seen = new Set(cur.map((p) => p.id));
+        const key = (p) => JSON.stringify([p.userKey, p.id]);
+        const byKey = new Map(cur.map((p) => [key(p), p]));
         const now = Date.now();
+        let changed = false;
         for (const it of items) {
-            if (seen.has(it.id))
-                continue;
-            if (cur.length >= max)
-                break;
-            cur.push({ ...it, ts: now });
-            seen.add(it.id);
+            const prior = byKey.get(key(it));
+            if (prior) {
+                if (prior.content === it.content)
+                    continue;
+                prior.content = it.content;
+                prior.ts = now;
+            }
+            else {
+                if (cur.length >= max)
+                    continue;
+                const entry = { ...it, ts: now };
+                cur.push(entry);
+                byKey.set(key(entry), entry);
+            }
+            changed = true;
         }
-        this.writeJson(this.files.pending, cur);
+        if (changed)
+            this.writeJson(this.files.pending, cur);
+    }
+    /** 仅确认本次成功的快照，保留模型运行期间同 ID 的改写和其他用户的碎片。 */
+    acknowledgePending(done) {
+        const key = (p) => JSON.stringify([p.userKey, p.id, p.ts, p.content]);
+        const completed = new Set(done.map(key));
+        return this.writeJson(this.files.pending, this.pending().filter((p) => !completed.has(key(p))));
     }
     /**
      * 清空 pending(巩固完成/放弃)。

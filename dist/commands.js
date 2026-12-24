@@ -12,17 +12,12 @@ export function parseCommandLine(rawInput) {
     const rest = parts.slice(1);
     return { sub, args: rest, all: rest.includes('--all') };
 }
-/**
- * 可见性过滤(与召回隔离同一套规则,但命令是管理视图):
- * - userKey 为 null(桌面/识别不到)或 isolation=off → 全部可见;
- * - 否则只显示「当前用户 + 无主(null)」的条目;
- * - all=true 时忽略隔离显示全部(带归属标注由 formatList 处理)。
- */
-export function visibleMemories(consolidated, userKey, isolation, all) {
+/** 识别到 IM 用户时，--all 也不能扩大其访问范围。 */
+export function visibleMemories(consolidated, userKey, isolation, _all) {
     const allMems = consolidated.list();
-    if (all || userKey === null || isolation === 'off')
+    if (userKey === null || isolation === 'off')
         return allMems;
-    return allMems.filter((m) => m.userKey === null || m.userKey === userKey);
+    return allMems.filter((m) => m.userKey === userKey);
 }
 const TYPE_LABEL = {
     'stable-fact': '事实',
@@ -57,7 +52,7 @@ export function formatMemoryList(mems, opts) {
     if (mems.length === 0)
         lines.push('(巩固层还没有条目——多聊几轮后,碎片会在空闲时沉淀为长期记忆)');
     if (!opts.all && opts.userKey !== null) {
-        lines.push(`(隔离视图:仅显示当前用户${opts.userKey}与共享记忆;--all 查看全部)`);
+        lines.push(`(隔离视图:仅显示当前用户${opts.userKey})`);
     }
     return lines.join('\n');
 }
@@ -105,6 +100,9 @@ describeSources) {
                 // 当前会话 IM 用户:从最近 user 消息提取;桌面/识别不到 → null
                 const userKey = extractUserKey(recentUserTexts(invocation.agent, 8), cfg.user.sourceTagPattern) ?? null;
                 const { sub, args, all } = parseCommandLine(invocation.rawInput);
+                if (userKey !== null && cfg.user.isolation !== 'off' && (sub === 'now' || sub === 'normalize')) {
+                    return { kind: 'error', text: '全局巩固管理请在桌面会话中执行。' };
+                }
                 switch (sub) {
                     case 'now': {
                         if (!cfg.consolidate.enabled) {
@@ -117,7 +115,7 @@ describeSources) {
                         const result = await runConsolidation(ctx, store, consolidated, cfg.consolidate, logger);
                         return {
                             kind: 'success',
-                            text: `睡眠巩固已执行:处理 pending ${result.pending} 条,` +
+                            text: `睡眠巩固已执行:开始时待处理 ${result.pending} 条，当前剩余 ${consolidated.pending().length} 条，` +
                                 `产出 ${result.entries} 条新记忆,${result.decayed} 条进入 dormant,` +
                                 `${result.revived} 条唤醒,${result.superseded} 条被新记忆取代,` +
                                 `${result.reinforced} 次重复观察强化` +
@@ -126,7 +124,7 @@ describeSources) {
                     }
                     case 'list': {
                         const mems = visibleMemories(consolidated, userKey, cfg.user.isolation, all);
-                        return { kind: 'success', text: formatMemoryList(mems, { userKey, all, now: Date.now() }) };
+                        return { kind: 'success', text: formatMemoryList(mems, { userKey, all: userKey === null || cfg.user.isolation === 'off', now: Date.now() }) };
                     }
                     case 'edit': {
                         const id = args[0];

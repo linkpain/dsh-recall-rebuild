@@ -73,6 +73,7 @@ export declare function mergeStats(a: Stats, b: Stats | null): Stats;
 export declare class RebuildLogger {
     private readonly logDir;
     private readonly enabled;
+    private readonly statsEnabled;
     private readonly includeFragments;
     private readonly logger;
     private roundNo;
@@ -86,6 +87,7 @@ export declare class RebuildLogger {
     constructor(opts: {
         logDir: string;
         enabled: boolean;
+        statsEnabled?: boolean;
         includeFragments: boolean;
         logger: LoggerLike;
         retainDays?: number;

@@ -464,7 +464,7 @@ export declare class ConsolidatedStore {
      * 后续正常使用攒出来的真实 touchCount 反复抹掉。
      */
     private normalizeOnLoad;
-    saveAll(): void;
+    saveAll(): boolean;
     list(): ConsolidatedMemory[];
     get(id: string): ConsolidatedMemory | undefined;
     /** 新增或合并条目(同 id 更新)。 */
@@ -597,6 +597,8 @@ export declare class ConsolidatedStore {
         content: string;
         userKey: string | null;
     }[], max: number): void;
+    /** 仅确认本次成功的快照，保留模型运行期间同 ID 的改写和其他用户的碎片。 */
+    acknowledgePending(done: ReturnType<ConsolidatedStore['pending']>): boolean;
     /**
      * 清空 pending(巩固完成/放弃)。
      * @param doneIds 若给出,只移除这些 id(本轮实际处理过的碎片),其余保留待下次;

@@ -976,16 +976,18 @@ export class ConsolidatedStore {
     }
   }
 
-  private writeJson(file: string, data: unknown): void {
+  private writeJson(file: string, data: unknown): boolean {
     try {
       const p = path.join(this.dir, file);
       const tmp = `${p}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
       fs.renameSync(tmp, p);
+      return true;
     } catch (err) {
       this.logger.warn(
         `[recall-rebuild] 巩固层写 ${file} 失败: ${err instanceof Error ? err.message : String(err)}`,
       );
+      return false;
     }
   }
 
@@ -1092,10 +1094,11 @@ export class ConsolidatedStore {
     );
   }
 
-  saveAll(): void {
-    this.writeJson(this.files.memories, [...this.memories.values()]);
-    this.writeJson(this.files.links, this.links);
-    this.writeJson(this.files.meta, this.meta);
+  saveAll(): boolean {
+    const memories = this.writeJson(this.files.memories, [...this.memories.values()]);
+    const links = this.writeJson(this.files.links, this.links);
+    const meta = this.writeJson(this.files.meta, this.meta);
+    return memories && links && meta;
   }
 
   list(): ConsolidatedMemory[] {
@@ -1391,16 +1394,23 @@ export class ConsolidatedStore {
   ): { id: string; hop: 1 | 2; score: number }[] {
     const out: { id: string; hop: 1 | 2; score: number }[] = [];
     const seen = new Set<string>([id]);
+    const origin = this.memories.get(id);
+    const visible = (target: string) => {
+      if (!origin) return true; // 允许对独立构建的纯图进行离线计算
+      const node = this.memories.get(target);
+      return node?.status === 'active' && node.userKey === origin.userKey;
+    };
     const hop1 = this.strongLinks(id, opts.hop1Min, opts.maxHop1, now);
     for (const e of hop1) {
-      if (seen.has(e.id)) continue;
+      if (seen.has(e.id) || !visible(e.id)) continue;
       seen.add(e.id);
       out.push({ id: e.id, hop: 1, score: e.effective });
     }
     for (const e of hop1) {
+      if (!visible(e.id)) continue;
       const second = this.strongLinks(e.id, opts.hop2Min, opts.maxHop2, now);
       for (const s of second) {
-        if (seen.has(s.id)) continue;
+        if (seen.has(s.id) || !visible(s.id)) continue;
         const score = (e.effective * s.effective) / (opts.hop2Min * opts.hop2Min);
         if (score < opts.minScore) continue;
         seen.add(s.id);
@@ -1420,15 +1430,32 @@ export class ConsolidatedStore {
   /** 追加 pending 碎片(去重,限量防膨胀)。 */
   addPending(items: { id: string; content: string; userKey: string | null }[], max: number): void {
     const cur = this.pending();
-    const seen = new Set(cur.map((p) => p.id));
+    const key = (p: { id: string; userKey: string | null }) => JSON.stringify([p.userKey, p.id]);
+    const byKey = new Map(cur.map((p) => [key(p), p]));
     const now = Date.now();
+    let changed = false;
     for (const it of items) {
-      if (seen.has(it.id)) continue;
-      if (cur.length >= max) break;
-      cur.push({ ...it, ts: now });
-      seen.add(it.id);
+      const prior = byKey.get(key(it));
+      if (prior) {
+        if (prior.content === it.content) continue;
+        prior.content = it.content;
+        prior.ts = now;
+      } else {
+        if (cur.length >= max) continue;
+        const entry = { ...it, ts: now };
+        cur.push(entry);
+        byKey.set(key(entry), entry);
+      }
+      changed = true;
     }
-    this.writeJson(this.files.pending, cur);
+    if (changed) this.writeJson(this.files.pending, cur);
+  }
+
+  /** 仅确认本次成功的快照，保留模型运行期间同 ID 的改写和其他用户的碎片。 */
+  acknowledgePending(done: ReturnType<ConsolidatedStore['pending']>): boolean {
+    const key = (p: typeof done[number]) => JSON.stringify([p.userKey, p.id, p.ts, p.content]);
+    const completed = new Set(done.map(key));
+    return this.writeJson(this.files.pending, this.pending().filter((p) => !completed.has(key(p))));
   }
 
   /**

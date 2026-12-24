@@ -2,7 +2,7 @@
  * 巩固层交互命令(/recall-rebuild ...)。
  *
  * 让用户能像「管理自己的记忆」一样管理巩固层:
- * - list —— 查看长期记忆(受 IM 用户隔离约束,--all 显示全部);
+ * - list —— 查看长期记忆(受 IM 用户隔离约束);
  * - now —— 立即触发一次睡眠巩固(绕过最短间隔,离线任务语义);
  * - edit <id> <新内容> —— 修正一条记忆的内容(人也会记错、改口);
  * - forget <id> —— 主动删除一条记忆(与被动遗忘不同,这是显式操作);
@@ -26,13 +26,8 @@ export interface CommandArgs {
 }
 /** 纯函数:解析 /recall-rebuild <sub> 之后的输入。 */
 export declare function parseCommandLine(rawInput: string): CommandArgs;
-/**
- * 可见性过滤(与召回隔离同一套规则,但命令是管理视图):
- * - userKey 为 null(桌面/识别不到)或 isolation=off → 全部可见;
- * - 否则只显示「当前用户 + 无主(null)」的条目;
- * - all=true 时忽略隔离显示全部(带归属标注由 formatList 处理)。
- */
-export declare function visibleMemories(consolidated: ConsolidatedStore, userKey: string | null, isolation: 'off' | 'auto' | 'strict', all: boolean): ConsolidatedMemory[];
+/** 识别到 IM 用户时，--all 也不能扩大其访问范围。 */
+export declare function visibleMemories(consolidated: ConsolidatedStore, userKey: string | null, isolation: 'off' | 'auto' | 'strict', _all: boolean): ConsolidatedMemory[];
 /** 纯函数:把条目列表格式化为可读文本(命令输出)。 */
 export declare function formatMemoryList(mems: ConsolidatedMemory[], opts: {
     userKey: string | null;

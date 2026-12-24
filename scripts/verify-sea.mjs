@@ -561,11 +561,11 @@ check('dsh.client.inject 声明 layout/conversation',
   (pkg.dsh?.client?.inject ?? []).some((s) => s.includes('ui-layout')) && (pkg.dsh?.client?.inject ?? []).some((s) => s.includes('ui-conversation')));
 check('files 含 lib 与 ui', pkg.files.includes('lib') && pkg.files.includes('ui'));
 // 设置页入口能出现的前提:客户端声明了设置相关的宿主 UI 模块。
-// 少了这三个,slot 根本不声明,ctx.slots.inject('settings.section') 会一直等下去,
+// 少了这两个,slot 根本不声明,ctx.slots.inject('settings.section') 会一直等下去,
 // 界面上看不到任何报错 —— 只表现为「设置里没有这一页」。
 const injectList = pkg.dsh?.client?.inject ?? [];
-for (const mod of ['ui-settings', 'ui-slots', 'ui-settings-plugins']) {
-  check(`dsh.client.inject 声明 ${mod}`, injectList.some((s) => s.includes(mod)), injectList.join(','));
+for (const mod of ['ui-settings', 'ui-slots']) {
+  check(`dsh.client.inject 声明 ${mod}`, injectList.includes('@deepseek-ai/dsh-client-' + mod), injectList.join(','));
 }
 
 console.log(failed === 0 ? '\n全部通过' : `\n${failed} 项失败`);

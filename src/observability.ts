@@ -136,6 +136,7 @@ function truncate(s: string, max: number): string {
 export class RebuildLogger {
   private readonly logDir: string;
   private readonly enabled: boolean;
+  private readonly statsEnabled: boolean;
   private readonly includeFragments: boolean;
   private readonly logger: LoggerLike;
   private roundNo = 0;
@@ -160,12 +161,14 @@ export class RebuildLogger {
   constructor(opts: {
     logDir: string;
     enabled: boolean;
+    statsEnabled?: boolean;
     includeFragments: boolean;
     logger: LoggerLike;
     retainDays?: number;
   }) {
     this.logDir = opts.logDir;
     this.enabled = opts.enabled;
+    this.statsEnabled = opts.statsEnabled ?? true;
     this.includeFragments = opts.includeFragments;
     this.logger = opts.logger;
     this.retainDays = opts.retainDays ?? 0;
@@ -174,7 +177,7 @@ export class RebuildLogger {
     // 不种子的后果(0.1.31 实测):进程内 stats 从 0 起,而 flushStats 是整体覆盖写,
     // 于是 DSH 每次重启后的第一次落盘就把文件里的历史擦成 1 —— 日志里明明跑了 94 轮,
     // 设置页显示 1。种子化之后,重启既不归零,也不会把文件里的更大值覆盖成小值。
-    const persisted = readStatsFile(this.logDir);
+    const persisted = this.persistedStats();
     if (persisted) this.stats = persisted;
   }
 
@@ -210,8 +213,10 @@ export class RebuildLogger {
     this.roundNo += 1;
     this.stats.rounds += 1;
     if (partial.hitCount > 0) this.stats.hits += 1;
-    // rebuilt = 实际发生重建流程且成功的轮数(零命中/报错不计)
-    if (!partial.error && partial.hitCount > 0) this.stats.rebuilt += 1;
+    const generated = partial.rebuiltFrom === 'inline' || partial.rebuiltFrom === 'prefetch';
+    if (generated && !partial.error && !partial.partial && partial.rebuilt && partial.injection !== 'none') {
+      this.stats.rebuilt += 1;
+    }
     if (partial.injection !== 'none') this.stats.injected += 1;
     if (partial.injection === 'replaced') this.stats.replaced += 1;
     if (partial.truncated) this.stats.truncated += 1;
@@ -219,19 +224,21 @@ export class RebuildLogger {
     if (partial.error) this.stats.errors += 1;
     this.stats.lastRoundAt = new Date().toISOString();
 
+    // 独立于逐轮审计日志，默认仅落盘计数。
+    if (this.statsEnabled && Date.now() - this.lastStatsWrite > this.statsIntervalMs) this.flushStats();
     if (!this.enabled) return;
     const entry: RebuildLogEntry = {
       ts: new Date().toISOString(),
       round: this.roundNo,
       userKey: partial.userKey,
       isolation: partial.isolation,
-      query: truncate(partial.query, 300),
+      query: this.includeFragments ? truncate(partial.query, 300) : '',
       hitCount: partial.hitCount,
       memoryIds: partial.memoryIds.slice(0, 10),
       fragments: this.includeFragments
         ? (partial.fragments ?? []).slice(0, 5).map((f) => truncate(f, 200))
         : [],
-      rebuilt: truncate(partial.rebuilt, 600),
+      rebuilt: this.includeFragments || generated ? truncate(partial.rebuilt, 600) : '',
       rebuiltChars: partial.rebuilt.length,
       injection: partial.injection,
       latencyMs: partial.latencyMs,
@@ -251,8 +258,6 @@ export class RebuildLogger {
         `[recall-rebuild] 写重建日志失败: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    // 统计节流落盘
-    if (Date.now() - this.lastStatsWrite > this.statsIntervalMs) this.flushStats();
     // 过期日志清理:每小时最多扫一次目录,免得每轮都 readdir
     if (this.retainDays > 0 && Date.now() - this.lastPruneAt > this.pruneIntervalMs) {
       this.lastPruneAt = Date.now();
@@ -296,6 +301,7 @@ export class RebuildLogger {
    * 「只增计数器」是正确的合并,lastRoundAt 取较新的那个时间戳。
    */
   flushStats(): void {
+    if (!this.statsEnabled) return;
     this.lastStatsWrite = Date.now();
     try {
       fs.mkdirSync(this.logDir, { recursive: true });
@@ -325,7 +331,7 @@ export class RebuildLogger {
    * 合并成一个会让「刚重启所以是 0」和「真的没跑过」分不清。
    */
   persistedStats(): Stats | null {
-    return readStatsFile(this.logDir);
+    return this.statsEnabled ? readStatsFile(this.logDir) : null;
   }
 
   /**
@@ -347,6 +353,7 @@ export class RebuildLogger {
       errors: 0,
       lastRoundAt: '',
     };
+    if (!this.statsEnabled) return this.snapshot();
     try {
       fs.mkdirSync(this.logDir, { recursive: true });
       const p = path.join(this.logDir, 'stats.json');
