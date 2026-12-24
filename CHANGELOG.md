@@ -6,7 +6,9 @@
 
 ## [Unreleased]
 
-（暂无）
+### Added
+
+- **`dsh-memledger` 记忆源适配（第 19 个源，`id: memledger`）**：只读工作区派生导出 `<cwd>/docs/记忆导出.jsonl`（`lib/recall-export.js` 生成，已折叠被取代条目、剥离行号、中和疑似凭据），把 MemLedger 的工程决策台账纳入多源 RRF 召回；可在 `source` 显式指定 `memledger`，或由 `auto` 与其它记忆源自动融合。
 
 ## [0.1.39] - 2026-12-15
 

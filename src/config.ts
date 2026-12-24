@@ -280,6 +280,7 @@ export interface RecallRebuildConfig {
    * - 'memory-vector'   @restregular/dsh-memory JSONL <storeDir>/{global,projects/*}.jsonl(默认 .dsh-memory)
    * - 'gate'            dsh-memory-gate         SQLite $DSH_HOME/memory/cbdc.sqlite(表 claims)
    * - 'auto-memory'     dsh-auto-memory         Markdown <DSH_HOME>/memory 与工作区 memory/ 下带作用域的条目
+   * - 'memledger'       dsh-memledger           JSONL <cwd>/docs/记忆导出.jsonl(只读历史决策导出)
    */
   source: string;
   /**

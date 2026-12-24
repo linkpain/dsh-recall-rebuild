@@ -43,3 +43,9 @@ export declare function vectorStoreRoots(cwd?: string): string[];
 export declare function hasVectorJsonl(cwd?: string): boolean;
 /** @restregular/dsh-memory:storeDir 下的 *.jsonl(按 scope 分文件),向量在 .vec 边车。 */
 export declare function openVectorJsonlSource(logger: LoggerLike, refreshMs?: number, cwd?: string): MemoryStore;
+/** dsh-memledger 的只读召回导出路径(默认在工作区 docs/ 下)。 */
+export declare function memledgerExportPath(cwd?: string): string;
+/** 当前工作区是否存在 dsh-memledger 的只读召回导出。 */
+export declare function hasMemledgerExport(cwd?: string): boolean;
+/** dsh-memledger:读取 `docs/记忆导出.jsonl`(只读)。 */
+export declare function openMemledgerSource(logger: LoggerLike, refreshMs?: number, cwd?: string): MemoryStore;
