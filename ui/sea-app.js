@@ -1,20 +1,16 @@
 /**
  * 记忆识海 · 页面装配(零依赖)。
  *
- * 只做五件事:取数据 → 交给渲染器 → 悬停卡片 / 搜索 / 时间轴回放 → 三态切换。
- * 渲染与几何全在 sea-view.js / sea-view3d.js / sea-view-nebula.js / sea-core.js,
- * 这里不碰像素。
- *
- * 三态的关系:2D 与 3D 共享同一份 (u,v),所以能 morph 成一个连续动画;
- * 星云是**独立的一套盘面投影**(密度波轨道 + 倾角 + 视距),拿不到 (u,v),
- * 只能和另外两态交叉淡入淡出 —— 这也正是它存在的意义:换一种完全不同的看记忆的方式。
+ * 共享记忆、搜索、时间轴和选中状态。每个视图独立管理画布、相机与动画。
  */
 import { SeaView, TYPE_LABEL, TYPE_COLOR } from './sea-view.js';
 import { SeaView3D, MORPH_MS } from './sea-view3d.js';
-import { SeaViewNebula, NEBULA_FADE_MS, NEBULA_BUILD } from './sea-view-nebula.js';
+import { SeaViewBrain } from './sea-view-brain.js';
+import { SeaViewNebula, NEBULA_FADE_MS, NEBULA_BUILD, NEBULA_SPEEDS } from './sea-view-nebula.js';
 
 const canvas2d = document.getElementById('sea');
 const canvas3d = document.getElementById('sea3d');
+const canvasBrain = document.getElementById('seaBrain');
 const canvasNebula = document.getElementById('seaNebula');
 const cardEl = document.getElementById('card');
 const subEl = document.getElementById('sub');
@@ -39,8 +35,12 @@ const EMPTY_TEXT = {
   raw: ['没有读到记忆条目', '没有检测到可读的记忆库。<br />装一个记忆插件(灵枢 / mnemon / prime)后这里会自动点亮。'],
 };
 
+const VIEWS = ['2d', '3d', 'nebula', 'brain'];
+const is3d = view => view === '3d' || view === 'brain';
 const MODE_KEY = 'sea.mode';
 const CAM_KEY = 'sea.cam3d';
+const BRAIN_CAM_KEY = 'sea.camBrain';
+const BRAIN_OPT_KEY = 'sea.optsBrain';
 /** 星云的相机是「偏航 + 倾角 + 视距」,和 3D 的 yaw/pitch 不是一套,单独存。 */
 const NEB_CAM_KEY = 'sea.camNebula';
 /** 星云的造形参数单独存:它只有「闲置自转」一项,混进 sea.opts3d 会和 3D 互相污染。 */
@@ -55,7 +55,7 @@ const PERSP_DIST = { soft: 5.0, strong: 1.8 };
 // (节点屏幕极角 + 静帧像素互相关,见 README:367):-1 = 逆时针(默认),+1 = 顺时针。
 // 盘面投影下内圈先走、外圈螺旋滞后,同一份几何看久了既可能读成顺时针也可能读成逆时针,
 // 所以方向做成可切的参数而不是写死 —— 用户说反了,点一下就反,不用改代码重新发版。
-const OPT_DEFAULT = { depth: 0.6, autoRotate: false, perspective: 'soft', nebRotate: true, nebSpin: -1 };
+const OPT_DEFAULT = { depth: 0.6, autoRotate: false, perspective: 'soft', nebRotate: true, nebSpin: -1, nebSpeed: 1 };
 
 // 首屏不指定 source,由服务端默认值决定(配置里改默认,面板自动跟随);
 // 用户点了切换按钮之后才显式带上 ?source=。
@@ -65,12 +65,14 @@ let source = null;
 
 let mode = '2d';
 let selectedId = null;
-let opts = { ...OPT_DEFAULT };
+const opts = { ...OPT_DEFAULT };
+const brainOpts = { depth: OPT_DEFAULT.depth, autoRotate: OPT_DEFAULT.autoRotate, perspective: OPT_DEFAULT.perspective };
+let brainOptsTouched = false;
 /** 用户手动改过参数(存过 / URL 指定过)→ 配置里的默认值不再覆盖。 */
 let optsTouched = false;
 let optsOpen = false;
 let morphRaf = 0;
-let fadeTimer = 0;
+const fadeTimers = new Map();
 
 const view2d = new SeaView(canvas2d, {
   onHover: (node, cx, cy) => showCard(node, cx, cy),
@@ -83,8 +85,12 @@ const view3d = new SeaView3D(canvas3d, {
   onCamera: saveCamera,
 });
 
-// 星云是第三态:它有自己的盘面投影(密度波轨道 + 倾角),和 2D/3D 共享的 (u,v)
-// 不是一套坐标,所以**不参与 morph** —— 切换只能是交叉淡入淡出。
+const viewBrain = new SeaViewBrain(canvasBrain, {
+  onHover: (node, cx, cy) => showCard(node, cx, cy),
+  onSelect: onSelectNode,
+  onCamera: saveBrainCamera,
+});
+
 const viewNebula = new SeaViewNebula(canvasNebula, {
   onHover: (node, cx, cy) => showCard(node, cx, cy),
   onSelect: onSelectNode,
@@ -95,13 +101,23 @@ const viewNebula = new SeaViewNebula(canvasNebula, {
 canvas3d.addEventListener('pointerup', () => saveCamera(view3d.cameraState()));
 canvas3d.addEventListener('pointercancel', () => saveCamera(view3d.cameraState()));
 
+canvasBrain.addEventListener('pointerup', () => saveBrainCamera(viewBrain.cameraState()));
+canvasBrain.addEventListener('pointercancel', () => saveBrainCamera(viewBrain.cameraState()));
+
+const views = { '2d': view2d, '3d': view3d, brain: viewBrain, nebula: viewNebula };
+
 function currentView() {
-  return mode === '3d' ? view3d : mode === 'nebula' ? viewNebula : view2d;
+  return views[mode];
 }
 
-/** 选中态要同步给另外两个渲染器,切过去时不会丢。 */
-function otherViews() {
-  return [view2d, view3d, viewNebula].filter((v) => v !== currentView());
+function saveBrainCamera(cam) {
+  writeJSON(BRAIN_CAM_KEY, cam);
+  if (viewBrain.autoRotate !== brainOpts.autoRotate) {
+    brainOpts.autoRotate = viewBrain.autoRotate;
+    brainOptsTouched = true;
+    writeJSON(BRAIN_OPT_KEY, brainOpts);
+    paintOpts();
+  }
 }
 
 function saveNebulaCamera(cam) {
@@ -113,7 +129,7 @@ function onSelectNode(node) {
   selectedId = node ? node.id : null;
   showCard(node, null, null, !!node);
   // 其余渲染器同步选中态,切过去时不会丢
-  for (const v of otherViews()) v.select(selectedId);
+  for (const v of Object.values(views)) if (v !== currentView()) v.select(selectedId);
 }
 
 /* ───────────────────────── 2D / 3D 切换 ───────────────────────── */
@@ -121,7 +137,7 @@ function onSelectNode(node) {
 function storedMode() {
   try {
     const v = localStorage.getItem(MODE_KEY);
-    return v === '2d' || v === '3d' || v === 'nebula' ? v : null;
+    return VIEWS.includes(v) ? v : null;
   } catch {
     return null;
   }
@@ -144,22 +160,28 @@ function writeJSON(key, value) {
   }
 }
 
+function save3dOpts() {
+  const { depth, autoRotate, perspective } = opts;
+  writeJSON(OPT_KEY, { depth, autoRotate, perspective });
+}
+
 function saveCamera(cam) {
   if (!cam) return;
   writeJSON(CAM_KEY, { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist });
   // 渲染器会因为「用户一拖动」自行关掉自转;以它为准,否则刷新后开关和画面不一致。
   if (view3d.autoRotate !== opts.autoRotate) {
     opts.autoRotate = view3d.autoRotate;
-    writeJSON(OPT_KEY, opts);
+    save3dOpts();
     paintOpts();
   }
 }
 
 function paintMode() {
-  document.body.classList.toggle('mode-3d', mode === '3d');
+  document.body.classList.toggle('mode-3d', is3d(mode));
   document.body.classList.toggle('mode-nebula', mode === 'nebula');
   for (const btn of modeEl.querySelectorAll('button[data-view]')) {
     btn.classList.toggle('on', btn.dataset.view === mode);
+    btn.setAttribute('aria-pressed', String(btn.dataset.view === mode));
   }
   paintOpts();
 }
@@ -170,8 +192,8 @@ function clampDepth(d) {
   return Math.max(0.3, Math.min(0.9, d));
 }
 
-function storedOpts() {
-  const v = readJSON(OPT_KEY);
+function storedOpts(key = OPT_KEY) {
+  const v = readJSON(key);
   if (!v || typeof v !== 'object') return null;
   const out = {};
   if (Number.isFinite(v.depth)) out.depth = clampDepth(v.depth);
@@ -188,28 +210,31 @@ function storedNebOpts() {
   // 方向存成 'cw' / 'ccw'(读存储时一眼看得懂是哪边);±1 留给手写的老数据。
   if (v.spin === 'cw' || v.spin === 'ccw') out.nebSpin = v.spin === 'ccw' ? -1 : 1;
   else if (v.spin === 1 || v.spin === -1) out.nebSpin = v.spin;
+  if (NEBULA_SPEEDS.includes(v.speed)) out.nebSpeed = v.speed;
   return Object.keys(out).length ? out : null;
 }
 
 function paintOpts() {
-  // 星云没有厚度和透视,只有自转 —— 但 2D 连自转都没有,所以齿轮只在 3D / 星云出现。
-  const visible = optsOpen && (mode === '3d' || mode === 'nebula');
+  const shape = mode === 'brain' ? brainOpts : opts;
+  const visible = optsOpen && (is3d(mode) || mode === 'nebula');
   optsEl.classList.toggle('on', visible);
   optToggleEl.classList.toggle('on', visible);
   // 不适用的行直接藏起来:留着只会让人以为「点了没反应」。
-  const rows = mode === 'nebula' ? ['spin', 'autoRotate'] : ['depth', 'autoRotate', 'persp'];
+  const rows = mode === 'nebula' ? ['spin', 'speed', 'autoRotate'] : ['depth', 'autoRotate', 'persp'];
   for (const row of optsEl.querySelectorAll('.row[data-row]')) {
     row.hidden = !rows.includes(row.dataset.row);
   }
   for (const btn of optsEl.querySelectorAll('button[data-val]')) {
     const group = btn.closest('.seg')?.dataset.opt;
     let on = false;
-    if (group === 'depth') on = Math.abs(Number(btn.dataset.val) - opts.depth) < 0.001;
-    else if (group === 'rotate') on = (btn.dataset.val === 'on') === (mode === 'nebula' ? opts.nebRotate : opts.autoRotate);
+    if (group === 'depth') on = Math.abs(Number(btn.dataset.val) - shape.depth) < 0.001;
+    else if (group === 'rotate') on = (btn.dataset.val === 'on') === (mode === 'nebula' ? opts.nebRotate : shape.autoRotate);
     // 按钮标签就是用户的语言:ccw 亮 ⇔ 屏幕上转的是逆时针那一边(spin = -1)。
     else if (group === 'spin') on = btn.dataset.val === (opts.nebSpin < 0 ? 'ccw' : 'cw');
-    else if (group === 'persp') on = btn.dataset.val === opts.perspective;
+    else if (group === 'speed') on = Number(btn.dataset.val) === opts.nebSpeed;
+    else if (group === 'persp') on = btn.dataset.val === shape.perspective;
     btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
   }
   // 建置戳只在星云态露出来:它唯一的作用是回答「这个标签页跑的是哪一版渲染代码」。
   // 老标签页会一直跑内存里的旧模块,看不到这行字就等于「你还没加载到新代码」。
@@ -220,6 +245,18 @@ function paintOpts() {
   }
 }
 
+function applyBrainOpts(zoom = false) {
+  viewBrain.setDepth(brainOpts.depth);
+  viewBrain.setAutoRotate(brainOpts.autoRotate);
+  if (zoom) viewBrain.setZoom(PERSP_DIST[brainOpts.perspective]);
+}
+
+function applyNebulaOpts() {
+  viewNebula.setAutoRotate(opts.nebRotate);
+  viewNebula.setSpin(opts.nebSpin);
+  viewNebula.setSpeed(opts.nebSpeed);
+}
+
 /**
  * 把参数落到渲染器上。
  * zoom 默认不动视距:用户可能自己滚轮调过,改厚度不该把视角拉回默认。
@@ -227,25 +264,27 @@ function paintOpts() {
 function applyOpts({ persist = true, zoom = false } = {}) {
   view3d.setDepth(opts.depth);
   view3d.setAutoRotate(opts.autoRotate);
-  viewNebula.setAutoRotate(opts.nebRotate);
-  viewNebula.setSpin(opts.nebSpin);
+  applyNebulaOpts();
   if (zoom) view3d.setZoom(PERSP_DIST[opts.perspective] ?? PERSP_DIST.soft);
   paintOpts();
   if (persist) {
-    writeJSON(OPT_KEY, opts);
-    writeJSON(NEB_OPT_KEY, { autoRotate: opts.nebRotate, spin: opts.nebSpin < 0 ? 'ccw' : 'cw' });
+    if (mode === 'nebula') {
+      writeJSON(NEB_OPT_KEY, { autoRotate: opts.nebRotate, spin: opts.nebSpin < 0 ? 'ccw' : 'cw', speed: opts.nebSpeed });
+      return;
+    }
+    save3dOpts();
     optsTouched = true;
   }
 }
 
 /** morph 补间:0 = 完全 2D 投影,1 = 完全 3D。 */
-function tweenMorph(from, to, ms, done) {
+function tweenMorph(view, from, to, ms, done) {
   if (morphRaf) cancelAnimationFrame(morphRaf);
   const start = performance.now();
   const step = () => {
     const t = Math.min(1, (performance.now() - start) / ms);
     const e = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2; // easeInOutQuad
-    view3d.setMorph(from + (to - from) * e);
+    view.setMorph(from + (to - from) * e);
     if (t < 1) morphRaf = requestAnimationFrame(step);
     else {
       morphRaf = 0;
@@ -255,87 +294,60 @@ function tweenMorph(from, to, ms, done) {
   morphRaf = requestAnimationFrame(step);
 }
 
-/** 淡入淡出:三态共用一张画布,所以过渡只管自己那张。 */
+/** 每张画布独立收尾，避免切换时取消另一张画布的隐藏和停帧。 */
 function fadeCanvas(canvas, opacity, ms, done) {
-  if (fadeTimer) clearTimeout(fadeTimer);
+  clearTimeout(fadeTimers.get(canvas));
   canvas.style.transition = `opacity ${ms}ms ease`;
   canvas.style.opacity = String(opacity);
-  fadeTimer = window.setTimeout(() => {
-    fadeTimer = 0;
+  fadeTimers.set(canvas, window.setTimeout(() => {
+    fadeTimers.delete(canvas);
     done?.();
-  }, ms + 30);
+  }, ms + 30));
 }
 
-/** 把某一态的画布亮起来,并把它的数据/查询/选中补齐。 */
-function showNebula() {
-  canvasNebula.hidden = false;
-  canvasNebula.style.transition = 'none';
-  canvasNebula.style.opacity = '0';
-  viewNebula.resize();
-  syncData(viewNebula);
-  viewNebula.setQuery(qEl.value);
-  viewNebula.select(selectedId);
-  viewNebula.start();
-  void canvasNebula.offsetWidth; // 让 opacity:0 先落地,否则过渡不生效
-  fadeCanvas(canvasNebula, 1, NEBULA_FADE_MS);
-}
+/** 3D 和人脑模拟从 2D 进入时各自做深度过渡。其他切换只做淡入淡出。 */
+function activateView(previous) {
+  if (morphRaf) cancelAnimationFrame(morphRaf);
+  morphRaf = 0;
+  const old = views[previous];
+  const view = currentView();
+  const canvas = view.canvas;
+  const fromFlat = previous === '2d' && is3d(mode);
 
-function hideNebula() {
-  if (canvasNebula.hidden) return;
-  fadeCanvas(canvasNebula, 0, Math.min(NEBULA_FADE_MS, 260), () => {
-    canvasNebula.hidden = true;
-    viewNebula.stop();
-  });
-}
-
-/** 把当前模式对应的渲染器拉起来、其余收掉。 */
-function activateView() {
-  if (mode === 'nebula') {
-    // 星云不参与 morph:它的盘面投影和 (u,v) 无关,硬插值只会得到一团乱连线。
-    hide3d();
-    view2d.stop();
-    showNebula();
-    return;
+  if (previous !== '2d') {
+    old.canvas.style.pointerEvents = 'none';
+    if (is3d(previous) && mode === '2d') tweenMorph(old, old.morph, 0, Math.min(MORPH_MS, 220));
+    fadeCanvas(old.canvas, 0, FADE_MS, () => {
+      old.canvas.hidden = true;
+      old.stop();
+    });
   }
-  hideNebula();
-  if (mode === '3d') {
-    canvas3d.hidden = false;
-    canvas3d.style.transition = 'none';
-    canvas3d.style.opacity = '0';
-    view3d.resize();
-    syncData(view3d);
-    view3d.setQuery(qEl.value);
-    view3d.select(selectedId);
-    view3d.setMorph(0);
-    view3d.start();
-    void canvas3d.offsetWidth; // 让 opacity:0 先落地,否则过渡不生效
-    fadeCanvas(canvas3d, 1, FADE_MS);
-    tweenMorph(0, 1, MORPH_MS, () => view2d.stop());
-    return;
-  }
-  view2d.resize();
-  syncData(view2d);
-  view2d.setQuery(qEl.value);
-  view2d.select(selectedId);
-  view2d.start();
-  hide3d();
-}
+  if (mode !== '2d' && !fromFlat) view2d.stop();
 
-function hide3d() {
-  if (canvas3d.hidden) return;
-  tweenMorph(view3d.morph, 0, Math.min(MORPH_MS, 220));
-  fadeCanvas(canvas3d, 0, FADE_MS, () => {
-    canvas3d.hidden = true;
-    view3d.stop();
-  });
+  canvas.hidden = false;
+  canvas.style.pointerEvents = '';
+  view.resize();
+  syncData(view);
+  view.setQuery(qEl.value);
+  view.select(selectedId);
+  if (is3d(mode)) view.setMorph(fromFlat ? 0 : 1);
+  view.start();
+  if (mode !== '2d') {
+    canvas.style.transition = 'none';
+    canvas.style.opacity = '0';
+    void canvas.offsetWidth;
+    fadeCanvas(canvas, 1, mode === 'nebula' ? NEBULA_FADE_MS : FADE_MS);
+  }
+  if (fromFlat) tweenMorph(view, 0, 1, MORPH_MS, () => view2d.stop());
 }
 
 function setMode(next, { persist = true } = {}) {
-  if (next !== '2d' && next !== '3d' && next !== 'nebula') return;
+  if (!VIEWS.includes(next)) return;
   if (next === mode) {
     paintMode();
     return;
   }
+  const previous = mode;
   mode = next;
   if (persist) {
     try {
@@ -345,7 +357,7 @@ function setMode(next, { persist = true } = {}) {
     }
   }
   paintMode();
-  activateView();
+  activateView(previous);
 }
 
 modeEl.addEventListener('click', (ev) => {
@@ -360,8 +372,7 @@ resetEl.addEventListener('click', () => {
     saveNebulaCamera(viewNebula.cameraState());
     return;
   }
-  view3d.resetCamera();
-  saveCamera(view3d.cameraState());
+  currentView().resetCamera();
 });
 
 optToggleEl.addEventListener('click', () => {
@@ -374,18 +385,26 @@ optsEl.addEventListener('click', (ev) => {
   if (!btn) return;
   const group = btn.closest('.seg')?.dataset.opt;
   const val = btn.dataset.val;
-  if (group === 'depth') opts.depth = clampDepth(Number(val));
-  // 「闲置自转」这一行在 3D 和星云里是同一个按钮、两份状态:各记各的,别互相改。
+  const shape = mode === 'brain' ? brainOpts : opts;
+  if (group === 'depth') shape.depth = clampDepth(Number(val));
   // 星云的方向:点下去立刻按新方向走,不用等重新加载。
   else if (group === 'spin') opts.nebSpin = val === 'ccw' ? -1 : 1;
+  else if (group === 'speed' && NEBULA_SPEEDS.includes(Number(val))) opts.nebSpeed = Number(val);
   else if (group === 'rotate') {
     if (mode === 'nebula') opts.nebRotate = val === 'on';
-    else opts.autoRotate = val === 'on';
+    else shape.autoRotate = val === 'on';
   }
   else if (group === 'persp') {
-    opts.perspective = val === 'strong' ? 'strong' : 'soft';
-    view3d.setZoom(PERSP_DIST[opts.perspective]);
+    shape.perspective = val === 'strong' ? 'strong' : 'soft';
+    currentView().setZoom(PERSP_DIST[shape.perspective]);
   } else return;
+  if (mode === 'brain') {
+    brainOptsTouched = true;
+    applyBrainOpts();
+    writeJSON(BRAIN_OPT_KEY, brainOpts);
+    paintOpts();
+    return;
+  }
   applyOpts();
 });
 
@@ -396,7 +415,7 @@ let allLinks = [];
 let lastNodes = [];
 let lastLinks = [];
 let dataVersion = 0;
-const seenVersion = { '2d': -1, '3d': -1, nebula: -1 };
+const seenVersion = new WeakMap();
 let lastKey = null;
 let minT = 0;
 let maxT = 0;
@@ -404,10 +423,10 @@ let playing = 0;
 
 /** 只在数据真的变了才把几何算进某个渲染器(3D 建点很贵,回放时别每帧重算)。 */
 function syncData(view) {
-  const key = view === view3d ? '3d' : view === viewNebula ? 'nebula' : '2d';
-  if (seenVersion[key] === dataVersion) return;
+  if (seenVersion.get(view) === dataVersion) return;
   view.setData(lastNodes, lastLinks);
-  seenVersion[key] = dataVersion;
+  view.select(selectedId);
+  seenVersion.set(view, dataVersion);
 }
 
 function fmtDate(ts) {
@@ -522,7 +541,17 @@ async function load() {
   if (!storedMode() && !qsp.get('view') && VIEWS.includes(m.view)) {
     setMode(m.view, { persist: false });
   }
-  if (typeof m.fissure === 'boolean') view3d.setFissure(m.fissure);
+  if (typeof m.fissure === 'boolean') {
+    view3d.setFissure(m.fissure);
+    viewBrain.setFissure(m.fissure);
+  }
+  if (!brainOptsTouched) {
+    if (Number.isFinite(m.depth)) brainOpts.depth = clampDepth(m.depth);
+    if (typeof m.autoRotate === 'boolean') brainOpts.autoRotate = m.autoRotate;
+    if (m.perspective === 'soft' || m.perspective === 'strong') brainOpts.perspective = m.perspective;
+    applyBrainOpts(!brainCam);
+    paintOpts();
+  }
   if (!optsTouched) {
     if (Number.isFinite(m.depth)) opts.depth = clampDepth(m.depth);
     if (typeof m.autoRotate === 'boolean') opts.autoRotate = m.autoRotate;
@@ -531,8 +560,7 @@ async function load() {
   } else {
     paintOpts();
     // 用户动过 3D 参数不代表动过星云的自转:这条永远按当前值落到渲染器上。
-    viewNebula.setAutoRotate(opts.nebRotate);
-    viewNebula.setSpin(opts.nebSpin);
+    applyNebulaOpts();
   }
   const [title, body] = EMPTY_TEXT[source] ?? EMPTY_TEXT.consolidated;
   emptyTitleEl.textContent = title;
@@ -544,9 +572,7 @@ async function load() {
   allLinks = data.links ?? [];
   lastKey = null;
   selectedId = null;
-  view2d.select(null);
-  view3d.select(null);
-  viewNebula.select(null);
+  for (const view of Object.values(views)) view.select(null);
   const times = allNodes.map((n) => n.createdAt ?? 0).filter((t) => t > 0);
   minT = times.length ? Math.min(...times) : 0;
   maxT = times.length ? Math.max(...times) : 0;
@@ -561,17 +587,13 @@ switchEl.addEventListener('click', (ev) => {
   source = btn.dataset.source;
   paintSwitch();
   subEl.textContent = '正在读取…';
-  view2d.setQuery('');
-  view3d.setQuery('');
-  viewNebula.setQuery('');
+  for (const view of Object.values(views)) view.setQuery('');
   qEl.value = '';
   load();
 });
 
 qEl.addEventListener('input', () => {
-  view2d.setQuery(qEl.value);
-  view3d.setQuery(qEl.value);
-  viewNebula.setQuery(qEl.value);
+  for (const view of Object.values(views)) view.setQuery(qEl.value);
 });
 
 timeEl.addEventListener('input', () => {
@@ -615,9 +637,7 @@ playEl.addEventListener('click', () => {
 });
 
 window.addEventListener('resize', () => {
-  view2d.resize();
-  view3d.resize();
-  viewNebula.resize();
+  currentView().resize();
 });
 
 /* ───────────────────────── 启动 ───────────────────────── */
@@ -628,6 +648,18 @@ const qDepth = Number(qs.get('depth'));
 const qDist = Number(qs.get('dist'));
 const qYaw = Number(qs.get('yaw'));
 const qPitch = Number(qs.get('pitch'));
+
+const brainCam = readJSON(BRAIN_CAM_KEY);
+const savedBrainOpts = storedOpts(BRAIN_OPT_KEY);
+if (savedBrainOpts) {
+  Object.assign(brainOpts, savedBrainOpts);
+  brainOptsTouched = true;
+}
+applyBrainOpts(!brainCam && brainOptsTouched);
+if (brainCam && Number.isFinite(brainCam.yaw) && Number.isFinite(brainCam.pitch)) {
+  viewBrain.setCamera(brainCam.yaw, brainCam.pitch);
+}
+if (Number.isFinite(brainCam?.dist)) viewBrain.setZoom(brainCam.dist);
 
 const cam = readJSON(CAM_KEY);
 // 用户自己调过相机(存过角度,或 URL 指定过参数)→ 配置里的相机默认值不再覆盖
@@ -658,10 +690,9 @@ if (qRotate === 'on' || qRotate === 'off') {
 // 星云的闲置自转:默认由 OPT_DEFAULT 决定(开着),存的 / URL 显式指定的一律优先。
 if (qs.get('opts') === 'open') optsOpen = true;
 const savedNebOpts = storedNebOpts();
-if (savedNebOpts) {
-  if (typeof savedNebOpts.nebRotate === 'boolean') opts.nebRotate = savedNebOpts.nebRotate;
-  if (Number.isFinite(savedNebOpts.nebSpin)) opts.nebSpin = savedNebOpts.nebSpin;
-}
+if (savedNebOpts) Object.assign(opts, savedNebOpts);
+const qNebSpeed = Number(qs.get('nebSpeed'));
+if (NEBULA_SPEEDS.includes(qNebSpeed)) opts.nebSpeed = qNebSpeed;
 const qNebRotate = qs.get('nebRotate');
 if (qNebRotate === 'on' || qNebRotate === 'off') opts.nebRotate = qNebRotate === 'on';
 // 方向也能从 URL 定:?nebSpin=ccw / cw —— 出对照截图时最省事。
@@ -688,20 +719,13 @@ if (qs.has('nebYaw') && Number.isFinite(qNyaw)) {
 const qNdist = Number(qs.get('nebDist'));
 if (qs.has('nebDist') && Number.isFinite(qNdist)) viewNebula.setZoom(qNdist);
 
-const VIEWS = ['2d', '3d', 'nebula'];
-setMode(VIEWS.includes(qView) ? qView : storedMode() ?? '2d', { persist: false });
-if (mode === '3d') {
-  // 首屏直接进 3D:不走淡入,免得闪一下
-  canvas3d.hidden = false;
-  canvas3d.style.opacity = '1';
-  view3d.setMorph(1);
-  view3d.start();
-  view2d.stop();
-} else if (mode === 'nebula') {
-  // 星云首屏同理:直接亮,不淡入
-  canvasNebula.hidden = false;
-  canvasNebula.style.opacity = '1';
-  viewNebula.start();
+mode = VIEWS.includes(qView) ? qView : storedMode() ?? '2d';
+if (mode !== '2d') {
+  const initial = currentView();
+  initial.canvas.hidden = false;
+  initial.canvas.style.opacity = '1';
+  if (is3d(mode)) initial.setMorph(1);
+  initial.start();
   view2d.stop();
 }
 paintMode();

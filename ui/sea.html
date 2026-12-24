@@ -10,8 +10,8 @@
   html, body { margin: 0; height: 100%; background: #05070d; overflow: hidden;
     font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
   #sea { display: block; width: 100%; height: 100%; }
-  #sea3d { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
-  #sea3d[hidden] { display: none; }
+  #sea3d, #seaBrain { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  #sea3d[hidden], #seaBrain[hidden] { display: none; }
   /* 星云是第三态:和 3D 一样是覆盖层,但它自带整套投影(盘面 + 密度波),
      和 2D/3D 共享的 (u,v) 不是一回事,所以只能交叉淡入淡出,不参与 morph。 */
   #seaNebula { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
@@ -89,9 +89,8 @@
   .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
     color: #5d7291; font-size: 13px; line-height: 2; pointer-events: none; }
   .empty b { display: block; color: #8fa9c9; font-weight: 500; margin-bottom: 4px; }
-  /* 窄侧边栏(≤560px):标题、模式、数据源、搜索四块在一条线上必然打架。
-     改成两行——第一行标题 + 模式,第二行数据源居中 + 搜索靠右。 */
-  @media (max-width: 560px) {
+  /* 工具栏增加人脑模拟入口后，窄窗口将数据源和搜索放到第二行。 */
+  @media (max-width: 900px) {
     .title { top: 12px; left: 14px; }
     .title h1 { font-size: 13.5px; }
     .title p { font-size: 10.5px; margin-top: 4px; }
@@ -106,11 +105,22 @@
     .timeline { bottom: 46px; right: 14px; width: calc(100% - 28px); }
     .card { max-width: calc(100% - 28px); font-size: 12px; }
   }
+  @media (max-width: 420px) {
+    .mode { right: 8px; gap: 3px; }
+    .mode .seg button { padding-inline: 5px; }
+    .title { left: 8px; }
+    .title p { margin-top: 9px; }
+    .switch { left: 8px; }
+    .switch button { padding-inline: 7px; }
+    .search { right: 8px; }
+    .search input:focus { width: 132px; }
+  }
 </style>
 </head>
 <body>
 <canvas id="sea"></canvas>
 <canvas id="sea3d" hidden></canvas>
+<canvas id="seaBrain" hidden></canvas>
 <canvas id="seaNebula" hidden></canvas>
 <div class="hud title"><h1>记忆识海</h1><p id="sub">正在读取…</p></div>
 <div class="hud mode" id="mode">
@@ -118,6 +128,7 @@
     <button type="button" data-view="2d" class="on">2D</button>
     <button type="button" data-view="3d">3D</button>
     <button type="button" data-view="nebula">星云</button>
+    <button type="button" data-view="brain">人脑模拟</button>
   </div>
   <button type="button" class="reset" id="resetView">回正</button>
   <button type="button" class="gear" id="optToggle" title="显示参数" aria-label="显示参数">⚙</button>
@@ -131,6 +142,11 @@
   <div class="row" data-row="spin"><b>旋转方向</b><div class="seg" data-opt="spin">
     <button type="button" data-val="ccw">↺ 逆时针</button>
     <button type="button" data-val="cw">↻ 顺时针</button>
+  </div></div>
+  <div class="row" data-row="speed"><b>旋转速度</b><div class="seg" data-opt="speed">
+    <button type="button" data-val="0.5">0.5×</button>
+    <button type="button" data-val="1">1×</button>
+    <button type="button" data-val="2">2×</button>
   </div></div>
   <div class="row" data-row="autoRotate"><b>闲置自转</b><div class="seg" data-opt="rotate">
     <button type="button" data-val="off">关</button>

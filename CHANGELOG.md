@@ -8,6 +8,12 @@
 
 （暂无）
 
+## [0.1.41] - 2026-12-24
+
+- 记忆识海新增独立的「人脑模拟」视图，显示全息脑表面和沿真实联想传播的光点。普通 3D 保留原版渲染，两种视图分别记住视角和显示设置。
+- 星云旋臂持续旋转，星尘沿旋臂流动。支持切换方向、暂停，以及 0.5×、1×、2× 三档速度。
+- 修复快速切换视图时旧画布可能继续运行的问题，补充视图切换、投影和旋转测试。
+
 ## [0.1.40] - 2026-12-24
 
 ### Fixed
@@ -433,7 +439,9 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.35...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...HEAD
+[0.1.41]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.40...v0.1.41
+[0.1.40]: https://github.com/linkpain/dsh-recall-rebuild/tree/v0.1.40
 [0.1.35]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.32...v0.1.33

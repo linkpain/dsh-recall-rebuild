@@ -210,6 +210,8 @@ check('原始层不相干条目不连', !rawParsed.links.some(
   (l) => [l.source, l.target].includes('r3')), JSON.stringify(rawParsed.links));
 check('原始层边权落在 0.15–1', rawParsed.links.every((l) => l.weight >= 0.15 && l.weight <= 1));
 check('原始层时间转成毫秒', rawParsed.nodes.every((n) => n.createdAt > 1e11), JSON.stringify(rawParsed.nodes.map((n) => n.createdAt)));
+const modBrain = await get('/recall-rebuild/sea/sea-view-brain.js');
+check('人脑模拟模块独立可达', modBrain.status === 200 && (modBrain.type ?? '').includes('javascript'));
 const mod3d = await get('/recall-rebuild/sea/sea-view3d.js');
 check('3D 渲染器模块可达', mod3d.status === 200, String(mod3d.status));
 check('3D 模块 MIME 正确', (mod3d.type ?? '').includes('javascript'), String(mod3d.type));
@@ -408,6 +410,84 @@ const missingCore = coreNames.filter((n) => new RegExp('\\b' + n + '\\b').test(b
 check('sea-view3d 用到的 core 符号都已 import', coreImportEnd > 0 && missingCore.length === 0, missingCore.join(',') || 'ok');
 check('setFissure 用的是 core 的 FISSURE 常量', /FISSURE/.test(view3dSrc) && importedFromCore.has('FISSURE'));
 
+// 用真实渲染器的投影检查点击和跨视图过渡。装饰粒子不应成为可点击节点。
+{
+  check('人脑模拟有独立入口、画布和存储', html.includes('data-view="brain">人脑模拟') &&
+    html.includes('id="seaBrain" hidden') && appSrc.includes('new SeaViewBrain(canvasBrain') &&
+    appSrc.includes("'sea.camBrain'") && appSrc.includes("'sea.optsBrain'"));
+  const { SeaViewBrain } = await import('../ui/sea-view-brain.js');
+  const { SeaView3D } = await import('../ui/sea-view3d.js');
+  const view = Object.create(SeaView3D.prototype);
+  Object.assign(view, { w: 1280, h: 800, opts: {}, nodes: [], depth: 0.6, morph: 1, fissure: core3d.FISSURE });
+  view.resetCamera();
+  const items = Array.from({ length: 651 }, (_, i) => ({ id: 'memory-' + i, type: 'pattern' }));
+  const links = [{ source: items[0].id, target: items[1].id, weight: 0.8 },
+    { source: items[1].id, target: 'missing', weight: 0.6 }];
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, key) => () => calls.push(key) });
+  Object.assign(view, { staticLayer: { getContext: () => ctx }, stars: [], dpr: 1, lodLevel: 0 });
+  const sparse = count => {
+    view.setData(items.slice(0, count), []);
+    calls.length = 0;
+    view._buildStatic();
+    return calls.filter(k => k === 'arc').length === count && calls.includes('setLineDash');
+  };
+  check('原版 3D 少量记忆保留虚线轮廓', sparse(0) && sparse(5));
+  check('原版 3D 无人脑模拟分支', !view._drawSurface && !view.setSimulation && !view3dSrc.includes('brainSurface'));
+  view.setData(items, links);
+  check('3D 只使用真实记忆及有效联想', view.nodes.length === 651 && view.links.length === 1);
+  const picked = view.nodes[0];
+  const screen = () => {
+    view.fitSc = view._fitScale();
+    for (const n of view.nodes) {
+      const p = view._screenNode(n);
+      Object.assign(n, { x: p.x, y: p.y, scale: p.s });
+    }
+    return view.nodes.every(n => Number.isFinite(n.x + n.y + n.scale));
+  };
+  const angles = [[0, 0], [Math.PI / 2, 0], [-0.3, -1.4], [Math.PI, 0.15]];
+  check('3D 多角度、三档厚度和两档透视下投影可拾取', [0.42, 0.6, 0.85].every(depth => {
+    view.setDepth(depth);
+    return [1.8, 5].every(dist => {
+      view.setZoom(dist);
+      return angles.every(([yaw, pitch]) => {
+        view.setCamera(yaw, pitch);
+        return screen() && view._hit(picked.x, picked.y) === picked;
+      });
+    });
+  }));
+  view.setMorph(0);
+  const flat = placeNode(picked.id, view.metrics.rimRatio);
+  const projected = view._project2D(flat.u, flat.v, flat.z);
+  check('3D 过渡的起点与 2D 投影一致', screen() && picked.x === projected.x && picked.y === projected.y);
+  view.setMorph(1);
+  view.select(picked.id);
+  check('普通 3D 使用旧版记忆位置', view.nodes.every(n => {
+    const old = placeNode3D(n.id, view.metrics.rimRatio, { depth: view.depth, fissure: view.fissure });
+    return n.u === old.u && n.v === old.v && n.z3 === old.z;
+  }));
+
+  const brain = Object.create(SeaViewBrain.prototype);
+  Object.assign(brain, { w: 1280, h: 800, opts: {}, nodes: [], depth: 0.6, morph: 1, fissure: core3d.FISSURE });
+  brain.resetCamera();
+  brain.setData(items, links);
+  brain.select(picked.id);
+  const originalCam = JSON.stringify(view.cameraState());
+  brain.setCamera(0.4, 0.2);
+  brain.setDepth(0.42);
+  brain.setAutoRotate(true);
+  check('人脑模拟不改动 3D 的相机、厚度和节点', originalCam === JSON.stringify(view.cameraState()) &&
+    view.depth === 0.85 && view.selected === picked && brain.selected !== picked && brain.links[0].a === brain.selected);
+  const xyz = JSON.stringify(brain.selected.position);
+  brain.setFissure(false);
+  brain.setFissure(true);
+  brain.setData([...items].reverse(), links);
+  check('人脑模拟纵裂切换和重排后保持选中与坐标', brain.selected?.id === picked.id &&
+    JSON.stringify(brain.selected.position) === xyz);
+  brain.setData([], []);
+  check('人脑模拟清空后不再选中旧记忆或装饰粒子', !brain.selected && !brain._hit(picked.x, picked.y));
+}
+
 console.log('\n[8] 3D 参数面板');
 check('有参数开关按钮', html.includes('id="optToggle"'));
 check('有参数浮层', html.includes('id="opts"'));
@@ -444,83 +524,82 @@ const missingNeb = coreNames.filter((n) => new RegExp('\\b' + n + '\\b').test(bo
 check('sea-view-nebula 用到的 core 符号都已 import', nebImportEnd > 0 && missingNeb.length === 0, missingNeb.join(',') || 'ok');
 check('星系几何用 core 的 placeGalaxy', importedNeb.has('placeGalaxy') && importedNeb.has('galaxyTheta0') && importedNeb.has('galaxyOrbit'));
 check('core 有密度波参数 GALAXY_ARMS', /GALAXY_ARMS\s*=/.test(coreSrc) && /GALAXY_TWIST\s*=/.test(coreSrc));
-// 星云曾经是「整盘刚性自转 + 半径差速」两套叠加:盘边恒 4.6°/s、盘心却在
-// 0.95~8.2°/s 之间起伏 8.7 倍,观感像外圈拖着里圈来回荡(用户原话「两种旋转在一块」)。
-// 现在整盘不再自转 —— yaw 只由拖拽/惯性改,运动全交给半径差速。
-// 相位推进必须按真实 dt(以前是 speed/60 的每帧固定增量,60Hz 与 144Hz 差一倍多),
-// 且必须带符号:改绕向时相位往回走,盘面不会跳一下。
-// 拖拽/惯性是**另一种**语义 —— 抓住盘面拖,内容跟手,所以是加号且两者同号。
-check('星云只有半径差速一套旋转(整盘不再自转)、相位按 spin×dt 推进',
-  // 只有惯性在改 yaw;没有任何「自动」路径再往 yaw 上加东西
-  /this\.yaw \+= this\.yawVel;/.test(viewNebSrc) &&
-  !/this\.yaw \+= adv;/.test(viewNebSrc) &&
-  !/this\.yaw -= adv;/.test(viewNebSrc) &&
-  /const adv = \(this\.spin < 0 \? 1 : -1\) \* this\.autoRotateSpeed \* dt;/.test(viewNebSrc) &&
-  /this\.shearT \+= adv;/.test(viewNebSrc) &&
-  /const dt = Math\.min\(0\.05/.test(viewNebSrc) &&
-  /this\.yaw = this\._downYaw \+ \(ev\.clientX/.test(viewNebSrc) &&
-  /this\.yawVel = \(ev\.clientX/.test(viewNebSrc));
-// 「转一下就抽一下」的根因是透视被烘进静态层:非线性投影没法用 2×2 矩阵复用,
-// 相机一动就得整张重烘。正交投影下三者全是线性的,相机不再驱动重烘。
-check('星云投影是正交的,相机改动不触发重烘',
-  !/this\.dist - z2/.test(viewNebSrc) &&
-  /if \(this\.dirty\) this\._buildStatic\(\);/.test(viewNebSrc) &&
-  !/const skew =/.test(viewNebSrc));
-check('星云节点坐标每帧跟随相机', /this\._syncNodes\(\);/.test(viewNebSrc));
-// 漩涡:盘面按半径分环、各转各的角速度。以前整张烘焙图只做一次 2×2 刚性旋转,
-// 画面观感是「一张照片在转」;有了内外差速,才像漩涡。四条缺一不可:
-// ①整盘**不再**自转(否则盘边匀速、盘心忽快忽慢,两套旋转互相打),
-// ②ω 随半径单调递减,③_drawDisk 按环裁剪 —— 且内圈 arc 前必须 moveTo,
-// 否则两条弧被直线接起来,盘面上会切出 32 道沿半径的黑缝(核球被切成楔形),
-// ④相对转角必须**有界且单调**:差速若直接乘时间积分,约 2 分钟后旋臂被搅成
-// 均匀毛球、星系轮廓消失(实测 preview/vortex3/w20.png);若是正弦,则会来回摆,
-// 观感是「内圈荡来荡去」。所以吃的是 SHEAR_MAX·tanh(相位/τ) —— 单向推进、
-// 到 ±SHEAR_MAX 停住,形状固定在「里圈领跑」的螺旋上。
-check('星云按半径分环差速旋转(涡旋,而非整图刚性转)',
-  /const VORTEX_GAIN = [\d.]+;/.test(viewNebSrc) &&
-  /const RINGS = \d+;/.test(viewNebSrc) &&
-  // ω 只给**无量纲**相对系数(盘边 0、盘心 VORTEX_GAIN),它乘有界剪切量、不乘时间
-  /const omegaRel = \(r\) => VORTEX_GAIN \* vortexShape\(r\);/.test(viewNebSrc) &&
-  /const vortexShape = \(r\) => Math\.max\(0, 1 - Math\.min\(1, Math\.abs\(r\)\)\);/.test(viewNebSrc) &&
-  // 盘面不再整体前进:正交投影下 yaw 已是纯平面旋转,再叠一份就成两倍速
-  !/this\.rotor/.test(viewNebSrc) &&
-  !/this\.yaw \+= adv;/.test(viewNebSrc) &&
-  /this\._drawDisk\(g, dx, dy\);/.test(viewNebSrc) &&
-  /_nodeTheta\(n\) \{[\s\S]{0,400}?return n\.theta - this\._shear\(\) \* omegaRel\(n\.r\);/.test(viewNebSrc) &&
-  /const ang = -this\._shear\(\) \* omegaRel\(\(r0 \+ r1\) \/ 2 \/ U\);/.test(viewNebSrc) &&
-  // 有界且单调:tanh 饱和,上限取自常量,相位只随真实时间单向推进
-  /const SHEAR_MAX = [\d.]+;/.test(viewNebSrc) &&
-  /const SHEAR_RISE = [\d.]+;/.test(viewNebSrc) &&
-  /this\.shearT \+= adv;/.test(viewNebSrc) &&
-  /return SHEAR_MAX \* Math\.tanh\(this\.shearT \/ SHEAR_RISE\);/.test(viewNebSrc) &&
-  // 反例守卫:「rotor × omegaRel」= 无界累积,「sin」= 来回摆,两者都不许回来
-  !/this\.rotor \* omegaRel\(/.test(viewNebSrc) &&
-  !/SHEAR_MAX \* Math\.sin\(/.test(viewNebSrc) &&
-  // 环形裁剪必须是「外圈 false + 内圈 true」,且内圈前有 moveTo 断开子路径
-  /g\.arc\(0, 0, Math\.max\(0\.5, r1\), 0, TAU, false\);[\s\S]{0,240}g\.moveTo\(r0, 0\);[\s\S]{0,80}g\.arc\(0, 0, r0, 0, TAU, true\);/ .test(viewNebSrc) &&
-  // 静态层必须按盘面坐标烘(yaw=0/tilt=0),否则分环角度会叠在相机角度上
-  /const sc = this\._scale\(\);/.test(viewNebSrc));
-// 静态层有界(约 3 分钟定格)是「不糊成毛球」的必付代价,付完的代价就是画面最终静止。
-// 所以另铺一层**每帧重画**的示踪流线:不携带旋臂形状、只沿各自半径单向绕行,
-// 相位直接吃 shearT(不经过 tanh),否则静态层一饱和这层就跟着定格、又回到「画面不动」。
-// 拖尾用「同半径、差一个极小角度」的两个点连成弦 —— 若两端半径不同就成了
-// 沿半径的直线,盘面上会出现 1400 根放射状芒刺(那是连线层的样子,不是流线)。
-check('星云有示踪流线层(静态层饱和后画面仍在动)',
-  /const FLOW_COUNT = \d+;/.test(viewNebSrc) &&
-  /const FLOW_RATE = [\d.]+;/.test(viewNebSrc) &&
-  /const FLOW_FLOOR = [\d.]+;/.test(viewNebSrc) &&
-  /const FLOW_TAIL_T = [\d.]+;/.test(viewNebSrc) &&
-  /this\._drawDisk\(g, dx, dy\);[\s\S]{0,200}this\._drawFlow\(g\);/.test(viewNebSrc) &&
-  // 相位吃 shearT 本身;被 _shear() 包住就等于跟静态层一起定格
-  /const phase = this\.shearT;/.test(viewNebSrc) &&
-  !/const phase = this\._shear\(\);/.test(viewNebSrc) &&
-  // 拖尾两端同半径 ⇒ 弦沿圆周切线方向,读得出「往哪儿转」
-  /const tail = om \* rate \* FLOW_TAIL_T;/.test(viewNebSrc) &&
-  /const a = this\._project\(p\.r, th, p\.z\);/.test(viewNebSrc) &&
-  /const b = this\._project\(p\.r, th \+ tail, p\.z\);/.test(viewNebSrc) &&
-  // 单向推进:角度只减不增,不会有「回摆」;取模交给 canvas,不需显式 2π 归一
-  /const th = p\.theta0 - om \* phase;/.test(viewNebSrc) &&
-  !/Math\.sin\(phase/.test(viewNebSrc));
+// 用渲染器实际采用的相位推进、投影和缓存纹理检查持续运动。
+{
+  const { SeaViewNebula, NEBULA_SPEEDS } = await import('../ui/sea-view-nebula.js');
+  const view = Object.create(SeaViewNebula.prototype);
+  Object.assign(view, { w: 1280, h: 800, nodes: [], opts: {}, orbit: 0, speed: 1, spin: -1,
+    autoRotate: true, lightTime: 0, staticLayer: {} });
+  view.resetCamera();
+  const yaw = view.yaw;
+  const near = (a, b) => Math.abs(a - b) < 1e-8;
+  const run = (s, fps) => {
+    const start = view.orbit;
+    for (let i = 0; i < s * fps; i++) view._advance(1 / fps);
+    return (view.orbit - start) * 180 / Math.PI;
+  };
+  check('标准速度在 30/60/144 帧下五秒均转 12 度', [30, 60, 144].every(fps => near(run(5, fps), -12)));
+  check('持续十分钟后旋臂仍在转动，相机方向保持不变',
+    near(run(600, 60), -1440) && near(run(5, 60), -12) && view.yaw === yaw);
+  const paused = view.orbit;
+  const light = view.lightTime;
+  view.setAutoRotate(false);
+  run(3, 60);
+  view.setAutoRotate(true);
+  view.dragging = true;
+  run(2, 30);
+  view.dragging = false;
+  view._advance(20);
+  check('关闭、拖拽及切回前台不跳帧或快进', view.orbit === paused && view.lightTime === light);
+  view.setSpin(1);
+  view.setSpeed(2);
+  check('原位反向切双速，五秒转 24 度', view.orbit === paused && near(run(5, 30), 24));
+  view.setSpeed(0.5);
+  check('半速五秒转 6 度', near(run(5, 60), 6));
+  view.setSpeed(100);
+  check('无效速度回到标准档', view.speed === 1);
+  check('星云速度面板、渲染与单独存储一致', NEBULA_SPEEDS.every(s => html.includes('data-val="' + s + '">' + s + '×')) &&
+    appSrc.includes('viewNebula.setSpeed(opts.nebSpeed)') && appSrc.includes('out.nebSpeed = v.speed') &&
+    appSrc.includes('speed: opts.nebSpeed'));
+  const turns = [];
+  const context = {
+    save() {}, restore() {}, translate() {}, rotate(a) { turns.push(a); },
+    scale(x, y) { turns.push(y); }, drawImage(tex) { turns.push(tex); },
+  };
+  view.setCamera(0.7, 1.1);
+  view.setZoom(3);
+  view._drawDisk(context);
+  check('在盘面内旋转后再投影，复用同一纹理', turns[0] === view.yaw && turns[1] === Math.cos(view.tilt) &&
+    turns[2] === view.orbit && turns[3] === view.staticLayer);
+  const sweep = r => {
+    const star = { bulge: true, r, theta: 0 };
+    const start = view._nodeTheta(star);
+    run(1, 60);
+    return view._nodeTheta(star) - start;
+  };
+  check('近银心的恒星比外侧转得快', sweep(0.04) > sweep(0.2));
+  const dust = view._flow()[0];
+  const edge = -dust.start / dust.drift;
+  const a = view._dustPoint(dust, edge - 0.00001);
+  const b = view._dustPoint(dust, edge + 0.00001);
+  check('星尘回绕时两端淡出', a.radius > 0.98 && b.radius < 0.07 && a.opacity < 1e-6 && b.opacity < 1e-6);
+  check('星尘长期旋转后投影有效', view._flow().every(p => {
+    const pt = view._dustPoint(p, view.orbit);
+    return Number.isFinite(pt.x + pt.y) && pt.opacity >= 0 && pt.opacity <= 1;
+  }));
+  const items = Array.from({ length: 651 }, (_, i) => ({ id: 'star' + i, type: 'pattern' }));
+  view.setData(items, []);
+  view._syncNodes();
+  const star = view.nodes[27];
+  check('星云投影可拾取', view._hit(star.x, star.y)?.id === star.id);
+  view.select(star.id);
+  view.setData(items.slice().reverse(), []);
+  view._syncNodes();
+  check('星云重排后选中同一颗星且位置不漂移', view.selected?.id === star.id &&
+    view.selected !== star && view.selected.x === star.x && view.selected.y === star.y);
+  view.setData([], []);
+  check('星云移除选中记忆后不留旧的联想', view.selected === null);
+}
 // 自转开关:星云要能关、默认开,而且不能和 3D 共用一份状态(星云没有厚度/透视)。
 check('星云闲置自转可关且默认开',
   /nebRotate: true/.test(appSrc) &&
@@ -530,8 +609,7 @@ check('星云闲置自转可关且默认开',
 // 旋转方向是用户能直接改的参数:渲染器要接、面板要有两颗按钮、状态要落盘、URL 能覆盖。
 check('星云旋转方向可切、默认逆时针(渲染器/面板/存储/URL)',
   /setSpin\(dir\) \{\s*this\.spin = Number\(dir\) < 0 \? -1 : 1;/.test(viewNebSrc) &&
-  // 默认 -1 = yaw 减小 = 屏幕上逆时针。符号是实测出来的(节点屏幕极角 + 静帧像素互相关
-  // 两路独立校准),不是按直觉猜的;按钮标签映射必须同向(ccw 亮 ⇔ spin < 0)
+  // 自转改变星盘相位，相机的 yaw 独立于旋转方向。
   /nebSpin: -1/.test(appSrc) &&
   /btn\.dataset\.val === \(opts\.nebSpin < 0 \? 'ccw' : 'cw'\)/.test(appSrc) &&
   /opts\.nebSpin = val === 'ccw' \? -1 : 1/.test(appSrc) &&
@@ -543,7 +621,7 @@ check('星云旋转方向可切、默认逆时针(渲染器/面板/存储/URL)',
   /qs\.get\('nebSpin'\)/.test(appSrc) &&
   /qNebSpin === 'ccw' \? -1 : 1/.test(appSrc));
 check('星云参数面板可见且只显示适用的行',
-  /optsOpen && \(mode === '3d' \|\| mode === 'nebula'\)/.test(appSrc) && /mode-nebula \.mode \.gear/.test(html));
+  appSrc.includes("optsOpen && (is3d(mode) || mode === 'nebula')") && /mode-nebula \.mode \.gear/.test(html));
 check('配置里的默认视图可以是星云', /view: ('2d' \| '3d' \| 'nebula')/.test(readFileSync(path.join(root, 'src', 'config.ts'), 'utf8')) && /VIEWS\.includes\(m\.view\)/.test(appSrc));
 // 建置戳是给「用户说没修好」那一刻用的诊断工具:面板得把渲染模块自己报的版本号显示出来,
 // 才能一句话分清「代码没改对」和「这个标签页还在跑内存里的旧模块」。
