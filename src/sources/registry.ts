@@ -29,6 +29,8 @@ import {
   openAutoMemorySource,
   autoMemoryRoot,
   hasAutoMemoryScopes,
+  openMemledgerSource,
+  hasMemledgerExport,
 } from './file-sources.js';
 import type { LoggerLike, MemoryStore } from '../store.js';
 
@@ -242,6 +244,13 @@ export const SOURCES: SourceSpec[] = [
     // 只认「有作用域目录」的 memory 根:别的插件也可能在 <DSH_HOME>/memory 下
     // 放自己的一层目录(prime 的 memory.db 就在这儿),不能见目录就当 auto-memory。
     probe: () => hasAutoMemoryScopes(autoMemoryRoot()),
+  },
+  {
+    id: 'memledger',
+    label: 'dsh-memledger',
+    kind: 'jsonl',
+    open: (ctx) => openMemledgerSource(ctx.logger, ctx.refreshMs ?? 0, ctx.cwd),
+    probe: (ctx) => hasMemledgerExport(ctx.cwd),
   },
 ];
 

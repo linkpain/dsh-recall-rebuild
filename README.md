@@ -49,7 +49,7 @@
 **存储(只读)**
 
 - **只读增强,零污染**:以 `readOnly` 打开现有记忆库,不重写捕获管线、不写任何数据,装/卸都不影响原插件;
-- **18 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
+- **19 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
 - **IM 用户级命名空间隔离**:QQ/微信 多人共用角色时,解析桥接插件注入的 `<dsh_im_source>` sender 信息,把记忆按用户隔离——A 的记忆不会注入给 B;同一人跨会话共享。归属索引写在插件自己的目录,仍不碰底层库;
 - **与生态共存不错位**:注入消息 `source.kind='plugin:recall-rebuild'`,不会被 prime-memory 当作新用户消息再次捕获/蒸馏;
 - **零额外运行时依赖**:Node 22+ 内置 `node:sqlite` 读库,安装即用。
@@ -77,7 +77,7 @@
 
 - DeepSeek Harness `>=0.1.0-rc.2 <0.3.0-0`(0.1.x / 0.2.x 全系列,含 rc / alpha);
 - Node ≥ 22.5(需要内置 `node:sqlite`);
-- 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 18 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
+- 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 19 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
 
 ```bash
 dsh plugin --profile <你的配置文件名> add dsh-recall-rebuild
@@ -243,7 +243,7 @@ flowchart LR
 
 ## 支持的记忆源
 
-`source: auto` 会探测下表的全部 18 个源,命中几个就打开几个并做 **RRF 融合**(每路取 `max(limit*3, 12)` 条参与融合),再按正文前 120 字归一化去重——同时装两三个记忆插件也不会互相遮蔽。也可以用 `source: <id>` 只读其中一个。
+`source: auto` 会探测下表的全部 19 个源,命中几个就打开几个并做 **RRF 融合**(每路取 `max(limit*3, 12)` 条参与融合),再按正文前 120 字归一化去重——同时装两三个记忆插件也不会互相遮蔽。也可以用 `source: <id>` 只读其中一个。
 
 | id | 对应插件 | 存储形态 | 探测路径 |
 | --- | --- | --- | --- |
@@ -265,8 +265,9 @@ flowchart LR
 | `memory-vector` | @restregular/dsh-memory | JSONL | `<storeDir>/{global.jsonl,projects/*.jsonl}`(`storeDir` 默认是**启动目录下的 `.dsh-memory`**,不是 `$DSH_HOME/memory-vector` —— 后者是上游的模型安装根);同名 `.vec` 边车里的稠密向量一并读取 |
 | `gate` | dsh-memory-gate | SQLite | `$DSH_HOME/memory/cbdc.sqlite`,表 `claims`;读通用嗅探,过滤 `superseded`/`tombstoned` |
 | `auto-memory` | dsh-auto-memory | Markdown 单文件 | `$DSH_HOME/memory/_user/`、`$DSH_HOME/memory/--<slug>--/` 下的 `*.md` |
+| `memledger` | dsh-memledger | JSONL | `<cwd>/docs/记忆导出.jsonl`(只读历史决策导出,已折叠被取代条目并脱敏;含 `text` / `evidenceGrade` / `signals`) |
 
-> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:15 个源共用通用读取原语(SQLite 嗅探、`markdown` / `json` / `jsonl` 三类文件)并交给 `makeTextStore`(其中 9 个是文件源、6 个是 SQLite 源);`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 17 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
+> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:16 个源共用通用读取原语(SQLite 嗅探、`markdown` / `json` / `jsonl` 三类文件)并交给 `makeTextStore`(其中 10 个是文件源、6 个是 SQLite 源);`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 18 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
 
 > 新增一个源只需在 `src/sources/registry.ts` 里加一条 `SourceSpec`,不必改配置面。用 `/recall-rebuild sources` 可以查看本机探测结果。
 
@@ -300,7 +301,7 @@ flowchart LR
 | `/recall-rebuild edit <id> <新内容>` | 修正一条记忆的内容;改完即抬置信度并回到 `active`,改口能真的救回一条将遗忘的记忆 |
 | `/recall-rebuild forget <id>` | 主动删除一条记忆及其联想边(显式操作,不写底层库) |
 | `/recall-rebuild normalize` | 按真实证据重算全部记忆的置信度与命中次数(见下方「数据迁移」);自动迁移只在版本落后时跑一次,这是手动兜底 |
-| `/recall-rebuild sources` | 列出 18 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
+| `/recall-rebuild sources` | 列出 19 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
 | `/recall-rebuild help` | 显示用法 |
 
 命令的可见范围与召回隔离是同一套规则:能识别 IM 用户时只能查看/修改「该用户 + 无主共享」的记忆;桌面会话或 `--all` 时不受限。命令名冲突时用 `commands.name` 改名。
@@ -578,14 +579,14 @@ npm run build             # 编译到 dist/
 npm test                  # build + scripts/verify.mjs(516 条运行时断言)
 npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
 npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
-npm run test:sources      # 18 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
+npm run test:sources      # 19 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
 npm run test:all          # 全部串跑(CI 跑的就是这套)
 npm pack --dry-run        # 检查发布包内容
 ```
 
 > `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
 
-单独的识海验证:`node scripts/verify-sea.mjs`(**154 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 星云渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
+单独的识海验证:`node scripts/verify-sea.mjs`(**154 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 星云渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**58 条**,适配层)。
 
 两个联调用的辅助脚本(不随包发布):
 
@@ -613,7 +614,7 @@ node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 
 
 这个插件的每一层都留了可替换的口子,想改的话不必从零读全部代码:
 
-- **加一种记忆源**:实现 `src/sources/kit.ts` 里的适配器接口(探测 + 打开 + 检索三步),在 `src/sources/registry.ts` 注册一行即可,`auto` 会自动把它融进 RRF;`scripts/verify-sources.mjs` 里有 18 种源的真实格式假数据可以直接抄;
+- **加一种记忆源**:实现 `src/sources/kit.ts` 里的适配器接口(探测 + 打开 + 检索三步),在 `src/sources/registry.ts` 注册一行即可,`auto` 会自动把它融进 RRF;`scripts/verify-sources.mjs` 里有 19 种源的真实格式假数据可以直接抄;
 - **改重建行为**:提示词在 `src/rebuild.ts` 的 `buildRebuildSystem()`,取数三档在 `src/recall.ts` 的 `mergeConsolidated()` 附近;
 - **改面板**:`ui/` 下是零依赖零构建的 ES 模块,`node scripts/serve-sea-demo.mjs 8791 1200` 能独立起一个裸服务调面板,不用开整个 GUI。
 

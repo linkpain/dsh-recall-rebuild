@@ -354,3 +354,29 @@ export function openVectorJsonlSource(logger: LoggerLike, refreshMs = 0, cwd?: s
   if (docs.length === 0) return emptyStore('@restregular/dsh-memory', logger, 'jsonl 为空');
   return makeTextStore('@restregular/dsh-memory', docs, logger, { reload: collect, refreshMs });
 }
+
+/* ── dsh-memledger(只读历史决策台账)─────────────────────────
+ * dsh-memledger 在工作区 `docs/` 下维护派生导出 `docs/记忆导出.jsonl`。
+ * 每行一条 `{ id, title, text, status, type, evidenceGrade, anchor, date, why, signals }`,
+ * 其中 `text` 已包含 id/status/title/anchor/why 的自包含片段；已被取代的条目在导出
+ * 前就已折叠，行号锚点已剥离，疑似凭据也已中和。这里只读该导出，不写原台账。 */
+
+/** dsh-memledger 的只读召回导出路径(默认在工作区 docs/ 下)。 */
+export function memledgerExportPath(cwd?: string): string {
+  return path.join(cwd || process.cwd(), 'docs', '记忆导出.jsonl');
+}
+
+/** 当前工作区是否存在 dsh-memledger 的只读召回导出。 */
+export function hasMemledgerExport(cwd?: string): boolean {
+  return isFile(memledgerExportPath(cwd));
+}
+
+/** dsh-memledger:读取 `docs/记忆导出.jsonl`(只读)。 */
+export function openMemledgerSource(logger: LoggerLike, refreshMs = 0, cwd?: string): MemoryStore {
+  const file = memledgerExportPath(cwd);
+  if (!isFile(file)) return emptyStore('dsh-memledger', logger, '未找到 docs/记忆导出.jsonl');
+  const collect = (): Doc[] => readJsonlDocs(file, 'docs/记忆导出.jsonl', 'memledger');
+  const docs = collect();
+  if (docs.length === 0) return emptyStore('dsh-memledger', logger, '记忆导出为空');
+  return makeTextStore('dsh-memledger', docs, logger, { reload: collect, refreshMs });
+}

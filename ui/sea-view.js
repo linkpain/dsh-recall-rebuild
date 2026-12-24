@@ -45,6 +45,7 @@ const TYPE_COLOR = {
   palace: [255, 222, 196],
   jipika: [238, 226, 200],
   'auto-memory': [244, 232, 206],
+  memledger: [224, 228, 255],
 };
 
 const TYPE_LABEL = {
@@ -71,6 +72,7 @@ const TYPE_LABEL = {
   palace: '记忆宫殿',
   jipika: 'jipika',
   'auto-memory': 'auto-memory',
+  memledger: 'MemLedger',
 };
 
 /** 生成辉光贴图(只做一次)。 */

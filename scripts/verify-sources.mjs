@@ -255,6 +255,28 @@ const wsPalace = path.join(cwd, '.deepseek-harness');
 fs.mkdirSync(wsPalace, { recursive: true });
 fs.writeFileSync(path.join(wsPalace, 'MEMORY.md'), '## 工作区约定\n\n- 这个工作区只跑测试,不改源码\n', 'utf8');
 
+// 8) dsh-memledger:工作区派生只读召回导出 docs/记忆导出.jsonl
+const memledgerDocs = path.join(cwd, 'docs');
+fs.mkdirSync(memledgerDocs, { recursive: true });
+fs.writeFileSync(
+  path.join(memledgerDocs, '记忆导出.jsonl'),
+  [
+    JSON.stringify({
+      id: 'CL-20261224-01',
+      title: '部署切流闸门',
+      text: 'CL-20261224-01 [已落地] 部署切流闸门\nanchor: deploy/bluegreen.js::promote\nwhy: 生产环境部署走蓝绿切换,禁止直接热更',
+      status: '已落地',
+      type: '修复',
+      evidenceGrade: 'E3',
+      anchor: 'deploy/bluegreen.js::promote',
+      date: '2026-12-24',
+      why: '生产环境部署走蓝绿切换,禁止直接热更',
+      signals: ['BLUE_GREEN_GATE'],
+    }),
+  ].join('\n') + '\n',
+  'utf8',
+);
+
 /* ── 跑适配层 ───────────────────────────────────────────── */
 
 const mod = await import('../dist/sources/index.js');
@@ -273,6 +295,7 @@ check('探测到 hub', present.includes('hub'));
 check('探测到 memory-engine', present.includes('memory-engine'));
 check('探测到 palace', present.includes('palace'));
 check('探测到 auto-memory', present.includes('auto-memory'));
+check('探测到 memledger', present.includes('memledger'));
 if (lociOk) check('探测到 loci', present.includes('loci'));
 check('未误报 prime', !present.includes('prime'));
 
@@ -285,6 +308,7 @@ const cases = [
   { id: 'memory-engine', q: 'npm publish', want: 'npm publish' },
   { id: 'palace', q: '工作区', want: '工作区' },
   { id: 'auto-memory', q: '中文回复', want: '中文回复' },
+  { id: 'memledger', q: '蓝绿切换', want: '蓝绿切换' },
   { id: 'gate', q: '语义化版本', want: '语义化版本' },
 ];
 for (const c of cases) {
@@ -341,6 +365,19 @@ for (const c of cases) {
   const hits = store.search('版本号', 10);
   check('gate 不重复计入 FTS 虚表', hits.filter((h) => h.content.includes('语义化版本')).length === 1, 'n=' + hits.length);
   check('gate 标签被读出', hits.some((h) => h.content && h.id.includes('claims')), JSON.stringify(hits.map((h) => h.id)));
+  store.close();
+}
+
+/* dsh-memledger:只读工作区 docs/记忆导出.jsonl,并能枚举、按证据字段检索。 */
+{
+  const fileSources = await import('../dist/sources/file-sources.js');
+  check('memledger:探测认的是工作区 docs/记忆导出.jsonl', fileSources.hasMemledgerExport(cwd) === true
+    && fileSources.memledgerExportPath(cwd) === path.join(cwd, 'docs', '记忆导出.jsonl'));
+  const store = mod.openSource('memledger', ctx);
+  const hits = store.search('蓝绿切换 禁止热更', 5);
+  const text = hits.map((h) => h.content).join(' | ');
+  check('memledger:检索到历史决策片段', store.ok && hits.length > 0 && text.includes('蓝绿切换'), 'hits=' + text);
+  check('memledger:转发 list 能力供识海枚举', typeof store.list === 'function' && store.list(10).length === 1);
   store.close();
 }
 
