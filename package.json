@@ -1,12 +1,12 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.41",
+  "version": "0.1.42",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
     "tag": "latest"
   },
-  "description": "重建式回忆增强插件 for DeepSeek Harness:只读现有记忆插件(内置 18 种主流记忆源适配,含 dsh-prime-memory、dsh-mnemon、dsh-loci、dsh-memory-palace 等)的记忆库,auto 模式下多库 RRF 融合,在模型步骤前把检索到的记忆碎片「重建」为带语境与情绪的回忆片段注入,替代生硬的原文/摘要注入。「记忆识海」提供 2D、3D、星云和人脑模拟四种视图，可切换原始记忆与巩固记忆，搜索内容并回放记忆的积累过程。",
+  "description": "DeepSeek Harness 回忆增强插件。只读接入 18 种记忆源，支持多库检索、语境重建和长期记忆巩固。记忆识海提供 2D、3D、星云与人脑模拟四种视图，可搜索记忆、查看联想，并从空白回放记忆积累的过程。",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

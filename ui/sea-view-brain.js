@@ -1,12 +1,13 @@
 /**
- * 记忆识海 · 人脑模拟。装饰表面与可交互的记忆、联想分开。
+ * 记忆识海 · 人脑模拟。每条真实记忆长出自己的树突，周围没有预绘制的外壳。
  * 切换视图时从原始 2D 坐标插值到脑表面。静止时只更新局部光效。
  */
 import {
-  BRAIN_ASPECT, BRAIN_DEPTH, FISSURE, halfWidth, hashId, rngFrom, valueNoise,
-  brainRadius, clampPitch, nodeMetrics, orbitPoint, perspective, placeNode, placeNode3D, wrapYaw,
+  BRAIN_ASPECT, BRAIN_DEPTH, FISSURE, hashId, rngFrom, valueNoise,
+  brainRadius, clampPitch, nodeMetrics, orbitPoint, perspective, placeNode, wrapYaw,
 } from './sea-core.js';
-import { TYPE_COLOR } from './sea-view.js';
+import { memoryColor } from './sea-view.js';
+import { connect, drawBirths, growth } from './sea-growth.js';
 
 /** 拖动灵敏度(弧度/像素):拖满一屏宽约转 360°。 */
 const DRAG_SENS = 0.005;
@@ -131,7 +132,7 @@ function cortexPoint(t, a, side, split) {
     u: u + (0.5 - t) * (0.38 * inset * width + seam * width * 0.18),
     v: y - (bottom - top) * 0.5 * c * (1 - inset - seam),
     z: side * (gap + (1 - gap) * width * s ** 0.83) * (1 - inset),
-    light: relief, ridge,
+    light: relief,
   };
 }
 
@@ -147,89 +148,63 @@ function hindPoint(t, a, side) {
   };
 }
 
-// 真实记忆以原有的确定性位置取样。2D 坐标保留给过渡动画，3D 坐标随脑表面起伏。
-function memoryPosition(node, rimRatio, split) {
-  const { u, v, z } = placeNode3D(node.id, rimRatio, { depth: 1, fissure: 0 });
-  const side = z < 0 ? -1 : 1;
-  const rim = ((hashId(node.id) >>> 11) % 1000) / 1000 < rimRatio;
-  const depth = unit(Math.abs(z) * 2 / halfWidth(u, v));
-  const rand = rngFrom(hashId('cortex:' + node.id));
-  const t = 0.014 + 0.97 * (0.75 * (u - 0.045) / 0.9 + rand() * 0.25);
-  const [top, bottom] = section(t);
-  const f = unit((v - top) / (bottom - top));
-  const hind = u > 0.615 && v > bottom && v > 0.54;
-  const p = hind ? hindPoint(0.1 + rand() * 0.8, rand() * PI, side)
-    : cortexPoint(t, rim && rand() < 0.55 ? PI * rand()
-      : 0.69 * Math.acos(1 - 2 * f) + 0.31 * PI * rand(), side, split);
-  if (!rim) p.z *= (split ? 0.16 : 0) + 0.83 * depth;
-  return p;
+// 每条记忆独立采样。截面只约束坐标，从不直接渲染，增删其他节点不会移动它。
+function neuron(id, split) {
+  const rand = rngFrom(hashId('cortex:' + id));
+  const side = rand() < 0.5 ? -1 : 1;
+  const hind = rand() < 0.092;
+  const t = 0.01 + 0.98 * rand();
+  const angle = PI * rand();
+  const depth = rand() < 0.22 ? 0.22 + 0.68 * rand() : 1;
+  const position = hind ? hindPoint(t, angle, side) : cortexPoint(t, angle, side, split);
+  position.z *= depth;
+  return { position, side, hind, t, angle, depth };
 }
 
+const BRANCHES = 5;
+const STEPS = 8;
 
-// 对脑沟两侧做等值线插值。只在首次显示或切换纵裂时计算，不按帧重建。
-function foldLines(side, split, lines) {
-  const N = 132;
-  const row = j => Array.from({ length: N + 1 }, (_, i) =>
-    cortexPoint((1 - Math.cos(PI * i / N)) / 2, j / N * PI, side, split));
-  let prev = row(0);
-  for (let j = 1; j <= N; j++) {
-    const next = row(j);
-    for (let i = 1; i <= N; i++) {
-      const quad = [prev[i - 1], prev[i], next[i], next[i - 1]];
-      for (let k = 0; k < 4; k++) {
-        const a = quad[k], b = quad[(k + 1) % 4];
-        const level = 0.41;
-        if ((a.ridge < level) === (b.ridge < level)) continue;
-        const f = (level - a.ridge) / (b.ridge - a.ridge);
-        lines.push({ u: a.u + (b.u - a.u) * f, v: a.v + (b.v - a.v) * f, z: a.z + (b.z - a.z) * f });
+// 从记忆节点沿局部曲面伸出短枝。每枝后两点是分叉，从第四个采样点分出。
+function dendrites(n, split) {
+  const rand = rngFrom(hashId('dendrites:' + n.id));
+  const points = [];
+  const phase = rand() * 2 * PI;
+  const { t, angle, side, hind, depth } = n.neuron;
+  for (let branch = 0; branch < BRANCHES; branch++) {
+    const dir = phase + branch * 2.4 + rand() * 0.45;
+    const reach = 0.025 + 0.043 * rand();
+    let x = 0, y = 0, dx, dy;
+    let heading = dir;
+    const fork = rand() < 0.5 ? -0.92 : 0.92;
+    for (let j = 0; j < STEPS; j++) {
+      if (j === 6) {
+        x = dx;
+        y = dy;
+        heading = dir + fork;
       }
-    }
-    prev = next;
-  }
-}
-
-function stemPoint(t, a) {
-  const r = (0.047 + 0.022 * bell((t - 0.42) / 0.18)) * (1 - 0.48 * t);
-  return { u: 0.536 + 0.071 * t + r * Math.cos(a), v: 0.49 + 0.255 * t,
-    z: r * 3 * Math.sin(a), light: 0.78 };
-}
-
-function brainSurface(split) {
-  const rand = rngFrom(20261224);
-  const points = [], lines = [];
-  for (const side of [-1, 1]) {
-    foldLines(side, split, lines);
-    // 分离的半球沿内缘保留少量轮廓。
-    if (split) {
-      for (let i = 0; i < 160; i++) {
-        lines.push(cortexPoint(i / 160, 0, side, split), cortexPoint((i + 1) / 160, 0, side, split));
+      heading += (rand() - 0.5) * 0.94;
+      x += Math.cos(heading) * reach / 6;
+      y += Math.sin(heading) * reach / 6;
+      if (j === 3) { dx = x; dy = y; }
+      // 截面在两极迅速收窄，缩短纵向步长以免多条枝在同一点汇集。
+      const ease = Math.min(1, 10 * Math.min(t, 1 - t));
+      const u = unit(t + x * (hind ? 1.8 : ease));
+      const a = PI * unit((angle + y * (hind ? 6 : 3.4)) / PI);
+      const p = hind ? hindPoint(u, a, side) : cortexPoint(u, a, side, split);
+      p.z *= depth;
+      const origin = j === 0 ? n.position : points[points.length - (j === 6 ? 3 : 1)];
+      const dist = Math.hypot(p.u - origin.u, p.v - origin.v, (p.z - origin.z) * 0.3);
+      if (dist > 0.017) {
+        const k = 0.017 / dist;
+        p.u = origin.u + (p.u - origin.u) * k;
+        p.v = origin.v + (p.v - origin.v) * k;
+        p.z = origin.z + (p.z - origin.z) * k;
       }
-    }
-    for (let j = 1; j < 19; j++) {
-      for (let i = 0; i < 48; i++) {
-        lines.push(hindPoint(j / 19, i / 48 * PI, side), hindPoint(j / 19, (i + 1) / 48 * PI, side));
-      }
+      p.light *= 0.54 + 0.46 * rand();
+      points.push(p);
     }
   }
-  for (let i = 0; i < 25000; i++) {
-    const side = rand() > 0.5 ? 1 : -1;
-    let p;
-    if (i % 19 === 0) {
-      // 脑干从小脑前侧向下收细。
-      p = stemPoint(rand(), rand() * PI * 2);
-    } else if (i % 9 === 0) {
-      p = hindPoint(0.5 + Math.asin(2 * rand() - 1) / PI, rand() * PI, side);
-    } else {
-      p = cortexPoint(rand(), rand() * PI, side, split);
-    }
-    p.light *= 0.56 + 0.44 * rand();
-    points.push(p);
-  }
-  for (let j = 0; j < 12; j++) {
-    const a = j * PI / 6;
-    for (let i = 0; i < 18; i++) lines.push(stemPoint(i / 18, a), stemPoint((i + 1) / 18, a));
-  }
-  return { points, lines };
+  return points;
 }
 
 export class SeaViewBrain {
@@ -270,7 +245,6 @@ export class SeaViewBrain {
     // 几何与外观
     this.depth = BRAIN_DEPTH;
     this.fissure = FISSURE;
-    this.surface = null;
     this.fitSc = 0;          // 当前取景缩放(随视角自适应,带缓动)
     this.fitReady = false;
     this.morph = 1;         // 0 = 完全 2D 投影,1 = 完全 3D
@@ -309,36 +283,24 @@ export class SeaViewBrain {
 
   /* ───────────────────────── 数据 ───────────────────────── */
 
-  setData(nodes, links) {
-    const metrics = nodeMetrics(nodes.length);
-    this.metrics = metrics;
-    const placed = nodes.map((n) => {
-      const p3 = memoryPosition(n, metrics.rimRatio, this.fissure);
-      const p2 = placeNode(n.id, metrics.rimRatio);
+  setData(nodes, links, total = nodes.length) {
+    const metrics = nodeMetrics(nodes.length, total);
+    const prev = new Map(this.nodes.map(n => [n.id, n]));
+    const placed = nodes.map(n => {
+      const old = prev.get(n.id);
+      const cell = old?.neuron ?? neuron(n.id, this.fissure);
+      const flat = old && this.metrics.rimRatio === metrics.rimRatio
+        ? { u: old.u, v: old.v, z: old.z2 } : placeNode(n.id, metrics.rimRatio);
       return {
-        ...n,
-        u: p2.u, v: p2.v,
-        position: p3,
-        heat: unit(Number(n.confidence ?? 0.55)),
-        color: 'rgb(' + (TYPE_COLOR[n.type] ?? [214, 232, 255]).join(',') + ')',
-        z2: p2.z,
-        x: 0,
-        y: 0,
-        scale: 1,
+        ...n, u: flat.u, v: flat.v, z2: flat.z,
+        neuron: cell, position: cell.position, branches: old?.branches,
+        color: memoryColor(n.type), x: 0, y: 0, scale: 1,
       };
     });
-    const byId = new Map(placed.map((n) => [n.id, n]));
-    const edges = [];
-    for (const e of links) {
-      const a = byId.get(e.source);
-      const b = byId.get(e.target);
-      if (a && b) edges.push({ a, b, w: Math.max(0.15, Math.min(1, e.weight ?? 0.5)) });
-    }
-    this.nodes = placed;
-    this.links = edges.sort((a, b) => b.w - a.w);
+    this.metrics = metrics;
+    connect(this, placed, links, prev);
     this.linkSets = [];
-    this.selected = byId.get(this.selected?.id) ?? null;
-    this.hovered = null;
+    this.visibleLinks = [];
     this.dirty = true;
     return this;
   }
@@ -389,8 +351,11 @@ export class SeaViewBrain {
     const gap = on ? FISSURE : 0;
     if (this.fissure === gap) return;
     this.fissure = gap;
-    this.surface = null;
-    for (const n of this.nodes) n.position = memoryPosition(n, this.metrics.rimRatio, gap);
+    for (const n of this.nodes) {
+      n.neuron = neuron(n.id, gap);
+      n.position = n.neuron.position;
+      n.branches = undefined;
+    }
     this.dirty = true;
   }
 
@@ -535,9 +500,10 @@ export class SeaViewBrain {
 
   /* ───────────────────────── 静态层 ───────────────────────── */
 
-  _drawSurface(g) {
-    if (this.morph <= 0) return;
-    const { points, lines } = this.surface ??= brainSurface(this.fissure);
+  _drawDendrites(g) {
+    const strength = growth(this.nodes.length, 18, 230) * this.morph ** 2;
+    if (!strength) return;
+    const richness = growth(this.nodes.length, 40, 530);
     // 与 orbitPoint 相同的旋转矩阵，整层共用一组系数，投影时复用工作坐标。
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
@@ -551,44 +517,45 @@ export class SeaViewBrain {
       x = this.w / 2 + (u * cy + p.z * half * sy) * k;
       y = this.h / 2 + (v * cp - d * sp) * k;
     };
-    const scale = Math.max(0.65, Math.min(2.6, this.fitSc / 880));
-    const fade = this.morph * this.morph;
-    const step = 1 << this.lodLevel;
+    const scale = Math.max(0.64, Math.min(1.75, this.fitSc / 1040));
+    const colors = ['#756acd', '#7ba4ff', '#62baff', '#83ecff'];
+    const lines = colors.map(() => new Path2D());
+    const specks = colors.map(() => new Path2D());
+    const limit = [BRANCHES, 3, 2][this.lodLevel];
+    for (const n of this.nodes) {
+      if (n.muted) continue;
+      const points = n.branches ??= dendrites(n, this.fissure);
+      const count = Math.min(limit, 1 + Math.floor(3 * richness + 2 * n.salience));
+      project(n.position);
+      const layer = Math.floor(unit(0.5 + z * 1.55) * 3.999);
+      const path = lines[layer];
+      const grain = specks[layer];
+      const ox = x, oy = y;
+      const extent = (0.35 + 0.65 * richness) * this.morph;
+      for (let k = 0; k < count; k++) {
+        path.moveTo(n.x, n.y);
+        let fx, fy;
+        for (let j = 0; j < STEPS; j++) {
+          if (j === 6) path.moveTo(fx, fy);
+          const p = points[k * STEPS + j];
+          project(p);
+          const px = n.x + (x - ox) * extent, py = n.y + (y - oy) * extent;
+          if (j === 3) { fx = px; fy = py; }
+          path.lineTo(px, py);
+          const r = (0.25 + 0.51 * p.light) * scale;
+          grain.rect(px - r, py - r, r * 2, r * 2);
+        }
+      }
+    }
     g.save();
     g.globalCompositeOperation = 'lighter';
-    // 远侧压暗。不同深度的粒子分批绘制，近侧呈青色。
-    const colors = ['#5445d2', '#5664ff', '#429fff', '#6be5ff'];
-    const paths = colors.map(() => new Path2D());
-    for (let i = 0; i < lines.length; i += 2) {
-      project(lines[i]);
-      if (this.lodLevel && z < -0.16) continue;
-      const path = paths[Math.floor(unit(0.5 + z * 1.65) * 3.999)];
-      path.moveTo(x, y);
-      project(lines[i + 1]);
-      path.lineTo(x, y);
-    }
-    for (let layer = 0; layer < paths.length; layer++) {
-      g.strokeStyle = colors[layer];
-      g.lineCap = this.lodLevel === 2 ? 'butt' : 'round';
-      g.lineWidth = 0.95 * scale;
-      g.globalAlpha = fade * [0.03, 0.09, 0.24, 0.46][layer];
-      g.stroke(paths[layer]);
-    }
-    const grain = scale * [1, 1.23, 1.48][this.lodLevel];
-    const batches = Array.from({ length: 12 }, () => new Path2D());
-    for (let i = 0; i < points.length; i += step) {
-      const p = points[i];
-      project(p);
-      const near = unit(0.5 + z * 1.65);
-      const layer = Math.floor(near * 3.999);
-      const size = (0.55 + near * 0.56 + p.light * 0.49) * grain;
-      batches[layer * 3 + Math.floor(p.light * 2.999)].rect(x - size / 2, y - size / 2, size, size);
-    }
-    for (let i = 0; i < batches.length; i++) {
-      const layer = Math.floor(i / 3);
-      g.globalAlpha = fade * [0.09, 0.19, 0.46, 0.78][layer] * [0.16, 0.61, 1][i % 3];
-      g.fillStyle = colors[layer];
-      g.fill(batches[i]);
+    g.lineWidth = 0.82 * scale;
+    for (let i = 0; i < colors.length; i++) {
+      g.strokeStyle = g.fillStyle = colors[i];
+      g.globalAlpha = strength * [0.05, 0.09, 0.17, 0.26][i];
+      g.stroke(lines[i]);
+      g.globalAlpha = strength * [0.11, 0.22, 0.4, 0.6][i];
+      g.fill(specks[i]);
     }
     g.restore();
   }
@@ -598,7 +565,7 @@ export class SeaViewBrain {
     const { w, h, dpr } = this;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    const m = this.metrics;
+    const cellSize = (35 - 8 * growth(this.nodes.length, 60, 460)) * (0.71 + 0.29 * growth(h, 300, 730));
 
     // 取景缩放:目标值随视角变,缓动过去(否则转动时画面会「呼吸」)
     const target = this._fitScale();
@@ -613,7 +580,9 @@ export class SeaViewBrain {
     // 远星(带视差)
     const sc = this.fitSc;
     g.save();
-    for (const s of this.stars) {
+    const sky = growth(this.nodes.length, 30, 460);
+    for (let i = 0; i < Math.floor(this.stars.length * sky); i++) {
+      const s = this.stars[i];
       const p = orbitPoint(s.x * 0.5 + 0.5, s.y * 0.5 + BRAIN_ASPECT / 2, s.z * 0.5, this.yaw, this.pitch);
       const k = perspective(p.z, this.dist);
       g.globalAlpha = s.a * (0.55 + 0.45 * k);
@@ -622,7 +591,6 @@ export class SeaViewBrain {
     }
     g.restore();
 
-    this._drawSurface(g);
     for (const n of this.nodes) {
       const p = this._screenNode(n);
       n.x = p.x;
@@ -630,6 +598,7 @@ export class SeaViewBrain {
       n.scale = p.s;
       n.alpha = p.alpha;
     }
+    this._drawDendrites(g);
 
     // 强联想优先。每条线和脉冲都使用同一对已投影的真实端点。
     const budget = [1100, 680, 360][this.lodLevel];
@@ -648,14 +617,13 @@ export class SeaViewBrain {
     }
 
     for (const n of this.nodes) {
-      const muted = n.status === 'dormant' || n.status === 'superseded';
-      const size = Math.max(9, Math.min(36, m.size) * n.scale * (0.42 + 0.43 * n.heat));
-      const alpha = muted ? 0.33 : unit(n.alpha * 1.44);
-      const sprite = n.heat > 0.84 ? this.gold : n.type === 'relationship' ? this.violet : this.blue;
+      const size = Math.max(8, cellSize * n.scale * (0.46 + 0.51 * n.salience));
+      const alpha = unit(n.alpha * 1.46) * (n.muted ? 0.39 : 1);
+      const sprite = n.salience > 0.84 ? this.gold : n.type === 'relationship' ? this.violet : this.blue;
       g.globalAlpha = alpha * 0.73;
       g.drawImage(sprite, n.x - size / 2, n.y - size / 2, size, size);
       g.globalAlpha = alpha;
-      g.fillStyle = n.heat > 0.84 ? '#ffe6a5' : n.color;
+      g.fillStyle = n.salience > 0.84 ? '#ffe6a5' : n.color;
       g.beginPath();
       g.arc(n.x, n.y, Math.max(0.94, size * 0.085), 0, 2 * PI);
       g.fill();
@@ -715,9 +683,10 @@ export class SeaViewBrain {
     g.drawImage(this.staticLayer, 0, 0, w, h);
     g.save();
     g.globalCompositeOperation = 'lighter';
-    g.globalAlpha = 0.30;
+    g.globalAlpha = 0.22;
     g.drawImage(this.bloomLayer, 0, 0, w, h);
     g.restore();
+    drawBirths(this, g, now);
     if (this.query) this._drawDim(g);
     if (this.selected || this.hovered) this._drawFocus(g, t);
     else this._activity(g, t);
@@ -779,19 +748,21 @@ export class SeaViewBrain {
     g.save();
     g.globalCompositeOperation = 'lighter';
     const links = this.visibleLinks;
-    const count = Math.min(16, links.length);
+    const count = Math.min(12, links.length, Math.floor(this.nodes.length / 24));
     for (let i = 0; i < count; i++) {
       const phase = t * (0.32 + i % 4 * 0.05) + i * 0.618;
       const index = (Math.floor(i * links.length / count) + Math.floor(phase)) % links.length;
       const { a, b, w } = links[index];
-      if (a.status === 'dormant' || b.status === 'dormant') continue;
+      if (a.muted || b.muted) continue;
       this._pulse(g, a, b, phase, this.morph * (0.24 + 0.53 * w));
     }
 
     // 周期性照亮真实节点所在的小片脑区。按三维距离挑选邻居，避免照亮另一侧半球。
-    for (let i = 0; i < 3; i++) {
+    const regions = Math.min(3, Math.floor(this.nodes.length / 145));
+    for (let i = 0; i < regions; i++) {
       const cycle = t / 5.8 + i / 3;
       const anchor = this.nodes[(Math.floor(cycle) * 47 + i * 131) % this.nodes.length];
+      if (anchor.muted) continue;
       const center = anchor.position;
       const strength = Math.sin(PI * (cycle % 1)) ** 2 * this.morph * anchor.alpha;
       const r = this.fitSc * 0.19;
@@ -801,7 +772,7 @@ export class SeaViewBrain {
       for (const n of this.nodes) {
         const pos = n.position;
         const d = (pos.u - center.u) ** 2 + (pos.v - center.v) ** 2 + ((pos.z - center.z) * this.depth / 2) ** 2;
-        if (d >= 0.018 || n.status === 'dormant') continue;
+        if (d >= 0.018 || n.muted) continue;
         g.globalAlpha = strength * (1 - d / 0.018);
         g.drawImage(glow, n.x - 18, n.y - 18, 36, 36);
       }

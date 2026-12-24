@@ -8,6 +8,15 @@
 
 （暂无）
 
+## [0.1.42] - 2026-12-24
+
+- 记忆识海的四种视图都从空白开始。时间轴最左端可回到零条记忆，自动回放会放慢开头的速度，方便观察最早几条记忆。
+- 2D 和 3D 沿用原有布局算法。回放时已有记忆保持空间坐标，节点按类型着色，联想线按权重和距离调整明暗。移除稀疏阶段的虚线轮廓和 2D 按距离补出的连线。
+- 3D 增强了远近层次，光点沿已有联想移动。闲置自转按经过的时间计算，降低帧率变化对转速的影响。
+- 星云从零散星点逐步形成星团、星核、旋臂和星尘。小样本无需生成整张星盘纹理。
+- 人脑模拟移除固定外壳，每条记忆在自己的位置生长短枝。回放倒退时，对应的枝杈和不可见的选中卡片会一起消失。
+- 重写中英文使用说明，更新四种视图截图，新增同一批模拟记忆的成长对比图。
+
 ## [0.1.41] - 2026-12-24
 
 - 记忆识海新增独立的「人脑模拟」视图，显示全息脑表面和沿真实联想传播的光点。普通 3D 保留原版渲染，两种视图分别记住视角和显示设置。
@@ -439,7 +448,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.42...HEAD
+[0.1.42]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/linkpain/dsh-recall-rebuild/tree/v0.1.40
 [0.1.35]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.34...v0.1.35

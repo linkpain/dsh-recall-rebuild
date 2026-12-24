@@ -13,10 +13,11 @@
  * 相机静止时每帧只做一次贴图 + bloom,CPU 接近 0。
  */
 import {
-  BRAIN_ASPECT, BRAIN_DEPTH, BRAIN_OUTLINE, FISSURE,
+  BRAIN_ASPECT, BRAIN_DEPTH, FISSURE,
   brainRadius, clampPitch, nodeMetrics, orbitPoint, perspective, placeNode, placeNode3D, wrapYaw,
 } from './sea-core.js';
-import { TYPE_COLOR } from './sea-view.js';
+import { memoryColor } from './sea-view.js';
+import { connect, drawBirths, drawNetwork, growth } from './sea-growth.js';
 
 /** 拖动灵敏度(弧度/像素):拖满一屏宽约转 360°。 */
 const DRAG_SENS = 0.005;
@@ -138,7 +139,7 @@ export class SeaView3D {
     this._onLeave = () => { this.pointer = { x: -1, y: -1 }; this._setHovered(null); };
     this._onWheel = (e) => this._handleWheel(e);
     this._onDbl = () => this.resetCamera();
-    this._onClick = () => this._handleClick();
+    this._onClick = e => this._handleClick(e);
 
     canvas.addEventListener('pointerdown', this._onDown);
     canvas.addEventListener('pointermove', this._onMove);
@@ -152,40 +153,21 @@ export class SeaView3D {
 
   /* ───────────────────────── 数据 ───────────────────────── */
 
-  setData(nodes, links) {
-    const metrics = nodeMetrics(nodes.length);
-    this.metrics = metrics;
-    const now = performance.now();
-    const prev = new Map(this.nodes.map((n) => [n.id, n]));
-    const placed = nodes.map((n) => {
-      const p3 = placeNode3D(n.id, metrics.rimRatio, { depth: this.depth, fissure: this.fissure });
-      // 2D 坐标必须与 sea-view.js 完全一致:placeNode 与 placeNode3D 用同一套拒绝采样,
-      // 所以 (u, v) 逐位相同(已用 node 断言 uvMismatch=0);z 直接取 2D 的原值。
-      // morph=0 时本渲染器画出来就是 2D 那一帧,不是「近似」。
-      const p2 = placeNode(n.id, metrics.rimRatio);
-      const old = prev.get(n.id);
+  setData(nodes, links, total = nodes.length) {
+    const metrics = nodeMetrics(nodes.length, total);
+    const prev = new Map(this.nodes.map(n => [n.id, n]));
+    const placed = nodes.map(n => {
+      const old = metrics.rimRatio === this.metrics?.rimRatio && prev.get(n.id);
+      // 沿用原始采样和 2D 过渡起点。回放只需要为新增节点采样。
+      const p = old || placeNode3D(n.id, metrics.rimRatio, { depth: this.depth, fissure: this.fissure });
       return {
-        ...n,
-        u: p3.u,
-        v: p3.v,
-        z3: p3.z,
-        z2: p2.z,
-        birth: old ? -1 : now,
-        x: 0,
-        y: 0,
-        scale: 1,
+        ...n, u: p.u, v: p.v, z3: old ? old.z3 : p.z,
+        z2: old ? old.z2 : placeNode(n.id, metrics.rimRatio).z,
+        x: 0, y: 0, scale: 1, color: memoryColor(n.type),
       };
     });
-    const byId = new Map(placed.map((n) => [n.id, n]));
-    const edges = [];
-    for (const e of links) {
-      const a = byId.get(e.source);
-      const b = byId.get(e.target);
-      if (a && b) edges.push({ a, b, w: Math.max(0.15, Math.min(1, e.weight ?? 0.5)) });
-    }
-    this.nodes = placed;
-    this.links = edges;
-    this.hovered = null;
+    this.metrics = metrics;
+    connect(this, placed, links, prev);
     this.dirty = true;
     return this;
   }
@@ -232,7 +214,6 @@ export class SeaView3D {
   setDepth(depth) {
     this.depth = depth;
     // 重新算一遍 z:depth 是几何参数,不是渲染参数
-    const prev = new Map(this.nodes.map((n) => [n.id, n]));
     for (const n of this.nodes) {
       const p = placeNode3D(n.id, this.metrics.rimRatio, { depth, fissure: this.fissure });
       n.z3 = p.z;
@@ -261,6 +242,7 @@ export class SeaView3D {
   start() {
     if (this.raf) return;
     this.t0 = performance.now();
+    this._prevFrame = null;
     const loop = () => {
       this._frame();
       this.raf = requestAnimationFrame(loop);
@@ -350,12 +332,10 @@ export class SeaView3D {
     const r = brainRadius(this.depth);
     const sc = this.fitSc || (Math.min(this.w, this.h) * 0.86) / (2 * r);
     const k = perspective(p.z, this.dist);
-    // 深度归一:0 = 最远,1 = 最近。透视本身在这个视距下只差 ~11%(近似正交),
-    // 立体感必须靠「亮度 + 大小」这两条更强烈的线索,否则转起来像一张平面图在转。
-    const t = Math.max(0, Math.min(1, (p.z + r) / (2 * r)));
-    const fog = 0.20 + 0.80 * t ** 1.15;
-    // 近处更大:0.62 → 1.38 倍,配合亮度差就能读出前后
-    const size = k * (0.62 + 0.76 * t);
+    // 以当前观察方向上的半径衡量前后景，正面和侧面都能分辨纵深。
+    const t = Math.max(0, Math.min(1, 0.5 + p.z / (2 * (this.depthRadius || r))));
+    const fog = 0.08 + 0.92 * t ** 1.32;
+    const size = k * (0.57 + 0.88 * t);
     return {
       x: this.w / 2 + p.x * k * sc,
       y: this.h / 2 + p.y * k * sc,
@@ -368,9 +348,10 @@ export class SeaView3D {
 
   /** 当前节点的屏幕坐标(morph 插值:位置、缩放、亮度一起过渡)。 */
   _screenNode(n) {
-    const a = this._project2D(n.u, n.v, n.z2);
-    if (this.morph <= 0) return a;
+    if (this.morph <= 0) return this._project2D(n.u, n.v, n.z2);
     const b = this._project3D(n.u, n.v, n.z3);
+    if (this.morph >= 1) return b;
+    const a = this._project2D(n.u, n.v, n.z2);
     const t = this.morph;
     return {
       x: a.x + (b.x - a.x) * t,
@@ -389,7 +370,9 @@ export class SeaView3D {
     const { w, h, dpr } = this;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    const m = this.metrics;
+    const cp = Math.cos(this.pitch);
+    this.depthRadius = 0.5 * Math.hypot(cp * Math.sin(this.yaw), cp * this.depth * Math.cos(this.yaw),
+      BRAIN_ASPECT * Math.sin(this.pitch));
 
     // 取景缩放:目标值随视角变,缓动过去(否则转动时画面会「呼吸」)
     const target = this._fitScale();
@@ -404,7 +387,9 @@ export class SeaView3D {
     // 远星(带视差)
     const sc = this.fitSc;
     g.save();
-    for (const s of this.stars) {
+    const sky = growth(this.nodes.length, 30, 460);
+    for (let i = 0; i < Math.floor(this.stars.length * sky); i++) {
+      const s = this.stars[i];
       const p = orbitPoint(s.x * 0.5 + 0.5, s.y * 0.5 + BRAIN_ASPECT / 2, s.z * 0.5, this.yaw, this.pitch);
       const k = perspective(p.z, this.dist);
       g.globalAlpha = s.a * (0.55 + 0.45 * k);
@@ -413,67 +398,7 @@ export class SeaView3D {
     }
     g.restore();
 
-    // 框架:只在记忆很少时出现(和 2D 一致),转到侧面时淡出
-    if (m.frameAlpha > 0.004) {
-      const faceOn = Math.abs(Math.cos(this.yaw)) * Math.abs(Math.cos(this.pitch));
-      g.save();
-      g.strokeStyle = `rgba(150,190,235,${(m.frameAlpha * faceOn).toFixed(3)})`;
-      g.lineWidth = 1;
-      g.setLineDash([3, 5]);
-      g.beginPath();
-      BRAIN_OUTLINE.forEach(([u, v], i) => {
-        const p = this._project3D(u, v, 0);
-        if (i === 0) g.moveTo(p.x, p.y);
-        else g.lineTo(p.x, p.y);
-      });
-      g.closePath();
-      g.stroke();
-      g.restore();
-    }
-
-    // 连线(按 LOD 裁剪)
-    const maxLinks = this.lodLevel >= 2 ? 0 : this.lodLevel === 1 ? 600 : Infinity;
-    let edges = this.links;
-    if (edges.length > maxLinks) {
-      edges = edges.slice().sort((a, b) => b.w - a.w).slice(0, maxLinks);
-    }
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    for (const e of edges) {
-      const pa = this._screenNode(e.a);
-      const pb = this._screenNode(e.b);
-      const alpha = (0.05 + 0.10 * e.w) * m.bright * ((pa.alpha + pb.alpha) / 2);
-      if (alpha < 0.012) continue;
-      g.strokeStyle = `rgba(186,216,255,${alpha.toFixed(3)})`;
-      g.lineWidth = 0.7;
-      g.beginPath();
-      g.moveTo(pa.x, pa.y);
-      g.lineTo(pb.x, pb.y);
-      g.stroke();
-    }
-    g.restore();
-
-    // 节点
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    for (const n of this.nodes) {
-      const p = this._screenNode(n);
-      n.x = p.x;
-      n.y = p.y;
-      n.scale = p.s;
-      // p.s 已含「近大远小」(0.62–1.38);这里再乘 0.34+0.26*alpha 保持与 2D 同观感
-      const size = Math.max(7, m.size * p.s * (0.34 + 0.26 * p.alpha));
-      const alpha = m.bright * p.alpha;
-      g.globalAlpha = Math.min(1, alpha * 0.72);
-      g.drawImage(this.glow, p.x - size / 2, p.y - size / 2, size, size);
-      const rgb = TYPE_COLOR[n.type] ?? [214, 232, 255];
-      g.globalAlpha = Math.min(1, alpha);
-      g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-      g.beginPath();
-      g.arc(p.x, p.y, Math.max(1.1, size * 0.11), 0, Math.PI * 2);
-      g.fill();
-    }
-    g.restore();
+    drawNetwork(this, g, n => this._screenNode(n));
     this.dirty = false;
   }
 
@@ -481,6 +406,7 @@ export class SeaView3D {
 
   _frame() {
     const now = performance.now();
+    const dt = this._prevFrame == null ? 0 : (now - this._prevFrame) / 1000;
     this.resize();
 
     // 惯性 + 自转:相机自己在动,就要重画
@@ -497,12 +423,18 @@ export class SeaView3D {
         this.pitchVel = 0;
       }
       if (this.autoRotate && this.morph > 0.5) {
-        this.yaw = wrapYaw(this.yaw + this.autoRotateSpeed / 60);
+        this.yaw = wrapYaw(this.yaw + this.autoRotateSpeed * (dt < 0.3 ? dt : 0));
         moved = true;
       }
     }
     if (moved) this.dirty = true;
-    if (this.dirty) this._buildStatic();
+    if (this.dirty) {
+      this._buildStatic();
+      if (this.hovered && this._hit(this.pointer.x, this.pointer.y) !== this.hovered) {
+        this._setHovered(null);
+        if (!this.dragging) this.canvas.style.cursor = 'grab';
+      }
+    }
 
     const g = this.ctx;
     const { w, h, dpr } = this;
@@ -515,10 +447,9 @@ export class SeaView3D {
     g.fillStyle = bg;
     g.fillRect(0, 0, w, h);
 
-    // 静态层 + 呼吸位移(拖动时关掉,否则手感发飘)
-    const dx = this.dragging ? 0 : Math.sin(t * 0.23) * w * 0.004;
-    const dy = this.dragging ? 0 : Math.cos(t * 0.19) * h * 0.004;
-    g.drawImage(this.staticLayer, dx, dy, w, h);
+    g.drawImage(this.staticLayer, 0, 0, w, h);
+    drawBirths(this, g, now);
+    if (!this.dragging && !this.query && this.morph > 0 && this.lodLevel < 2) this._signals(g, t);
 
     if (this.selected || this.hovered) this._drawFocus(g, t);
     if (this.query) this._drawDim(g);
@@ -538,7 +469,7 @@ export class SeaView3D {
     this._trackPerf(now);
   }
 
-  /** 连续掉帧就降一档 LOD,回升不自动恢复(避免抖动)。 */
+  /** 旋转时减少背景连线，静止后恢复。 */
   _trackPerf(now) {
     if (!this._prevFrame) {
       this._prevFrame = now;
@@ -546,7 +477,14 @@ export class SeaView3D {
     }
     const dt = now - this._prevFrame;
     this._prevFrame = now;
-    if (!this.dragging && !this.autoRotate) return;
+    if (dt > 300 || dt <= 0) return;
+    if (!this.dragging && !this.autoRotate && !this.yawVel && !this.pitchVel) {
+      if (this.lodLevel) {
+        this.lodLevel = 0;
+        this.dirty = true;
+      }
+      return;
+    }
     this.frameTimes.push(dt);
     if (this.frameTimes.length < 12) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
@@ -555,6 +493,23 @@ export class SeaView3D {
       this.lodLevel += 1;
       this.dirty = true;
     }
+  }
+
+  _signals(g, t) {
+    const limit = Math.min(this.links.length, this.lodLevel ? 600 : 1600);
+    const count = Math.min(8, Math.floor(this.nodes.length / 32), Math.ceil(limit / 8));
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < count; i++) {
+      const phase = t * (0.23 + 0.03 * (i % 4)) + i * 0.618;
+      const { a, b, w } = this.links[(Math.floor(i * limit / count) + Math.floor(phase)) % limit];
+      if (a.muted || b.muted) continue;
+      const u = phase % 1;
+      const x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+      g.globalAlpha = this.morph * Math.sin(u * Math.PI) * w * (a.alpha + b.alpha) * 0.43;
+      g.drawImage(this.glow, x - 5, y - 5, 10, 10);
+    }
+    g.restore();
   }
 
   _drawFocus(g, t) {
@@ -662,11 +617,6 @@ export class SeaView3D {
     this.canvas.style.cursor = 'grab';
     try { this.canvas.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
     this.dirty = true;
-    // 拖动距离很小才算「点了空白处」,不触发选中
-    if (this.dragMoved < CLICK_SLOP && performance.now() - this.dragStart < CLICK_MS) {
-      this.selected = null;
-      this.opts.onSelect?.(null);
-    }
     // 用户接管了,自转交还给他
     if (this.autoRotate && this.dragMoved > CLICK_SLOP) {
       this.autoRotate = false;
@@ -682,9 +632,9 @@ export class SeaView3D {
     this.opts.onCamera?.(this.cameraState());
   }
 
-  _handleClick() {
-    if (this.dragMoved >= CLICK_SLOP) return;
-    const { x, y } = this.pointer;
+  _handleClick(e) {
+    if (this.dragMoved >= CLICK_SLOP || performance.now() - this.dragStart > CLICK_MS) return;
+    const { x, y } = this._local(e);
     const hit = this._hit(x, y);
     this.selected = hit;
     this.dirty = true;

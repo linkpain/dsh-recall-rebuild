@@ -1,249 +1,81 @@
 # dsh-recall-rebuild
 
-[![npm version](https://img.shields.io/npm/v/dsh-recall-rebuild)](https://www.npmjs.com/package/dsh-recall-rebuild)
-[![License: MIT](https://img.shields.io/github/license/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/stargazers)
-[![DSH](https://img.shields.io/badge/dsh-0.1.0--rc.2%20%E2%80%93%200.2.1--rc.3-4c6ef5)](https://github.com/deepseek-ai/DeepSeek-Harness)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.16.0-339933)](https://nodejs.org)
+[![npm](https://img.shields.io/npm/v/dsh-recall-rebuild)](https://www.npmjs.com/package/dsh-recall-rebuild)
+[![CI](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml/badge.svg)](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.16.0-339933)](https://nodejs.org/)
+[![MIT](https://img.shields.io/github/license/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 
-> **重建式回忆增强插件(DeepSeek Harness)**:不抢存储,只改「回忆的呈现方式」——让助手"想起来了",而不是"念档案"。
-> **Enhancer for DSH memory plugins**: recall that feels like *remembering*, not *quoting a file*.
+**DeepSeek Harness 的回忆增强插件**。它从已有记忆库里找出和当前对话相关的片段，交给模型整理成上下文。你可以在「记忆识海」中搜索一条记忆、追踪它的联想，或回放它和其他记忆一起积累的过程。
 
-现有 DSH 记忆插件(`dsh-prime-memory`、`dsh-mnemon`、灵枢等)已经把**存储层**做得很扎实:跨会话捕获、蒸馏、持久化都成熟,值得先装。本插件**不重复造存储**,只在三件事上做增强:
+[安装](#安装) · [四种视图](#记忆识海) · [记忆源](#支持的记忆源) · [配置](#配置项) · [命令](#管理长期记忆) · [常见问题](#常见问题) · [English](#english-overview)
 
-1. **回忆的重建**:检索到的碎片交给 LLM,按当前对话现场重建成带语境与情绪的回忆片段再注入;
-2. **记忆的沉淀**:空闲时把碎片聚类、抽象成稳定记忆,连成联想图,低频的降权而不是删除(睡眠巩固);
-3. **记忆的可见**:侧边栏「记忆识海」把长期记忆画成一颗会随数据长大的大脑,支持 2D、3D、星云和人脑模拟四种视图。
+[![四种视图的成长对比。每一行依次显示 5、80、260、651 条记忆，四行分别为 2D、3D、星云和人脑模拟](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)
 
----
-
-## 目录
-
-- [特性](#特性)
-- [安装](#安装)
-- [工作原理](#工作原理)
-- [配置项](#配置项)
-- [支持的记忆源](#支持的记忆源)
-- [长期记忆子系统:睡眠巩固与联想扩散](#长期记忆子系统睡眠巩固与联想扩散)
-- [管理长期记忆(命令)](#管理长期记忆命令)
-- [记忆识海:把长期记忆画成一颗正在长成的大脑](#记忆识海把长期记忆画成一颗正在长成的大脑)
-- [设置页:在 DSH 里直接改开关](#设置页在-dsh-里直接改开关)
-- [观测:怎么判断重建是否真的更好](#观测怎么判断重建是否真的更好)
-- [检索质量:中文为什么召不回来](#检索质量中文为什么召不回来)
-- [Roadmap](#roadmap)
-- [局限(如实声明)](#局限如实声明)
-- [开发与验证](#开发与验证)
-- [License](#license)
-- [English Overview](#english-overview)
-
-## 特性
-
-**回忆**
-
-- **生成式重建**:`agent/pre-step` 用会话末尾消息召回碎片,LLM 重建为带语境/情绪/时间感的回忆片段,替代生硬原文注入;
-- **后台预取**：默认未命中时先注入原文，模型在后台生成重建片段。缓存按插件实例、agent、用户和碎片内容区分。近似复用要求所有旧依据仍在且内容未变。
-- **提示词缓存友好**:注入只**追加在消息批次末尾**,不插头部、不改写历史中部——相邻 step 的请求前缀逐字节相同,历史缓存不会被每轮的注入打断;
-- **跨轮不重复念叨**:同一 agent 在 30 分钟内注入过的记忆降到候选末尾(不删除,本轮只有它时仍会注入);
-- **时效衰减**:分数按 `priority × max(0.5, 0.5^(天数/30))` 衰减,半衰期 30 天、下限 0.5——刚说的事优先,旧账不会被彻底压死。
-
-**存储(只读)**
-
-- **只读增强,零污染**:以 `readOnly` 打开现有记忆库,不重写捕获管线、不写任何数据,装/卸都不影响原插件;
-- **18 种记忆源可插拔**:`auto` 同时打开所有探测到的库并做 **RRF 融合**,装几个就融几个,不再「赢者通吃」;
-- **IM 用户归属**：基于桥接消息和本地索引过滤原始记忆，按用户分别巩固和联想。原始记录的归属依赖观察，限制见下文。
-- **与生态共存不错位**:注入消息 `source.kind='plugin:recall-rebuild'`,不会被 prime-memory 当作新用户消息再次捕获/蒸馏;
-- **零额外运行时依赖**:Node 22+ 内置 `node:sqlite` 读库,安装即用。
-
-**沉淀(长期记忆)**
-
-- **睡眠巩固 + 联想扩散**:空闲时「聚类 → LLM 抽象 → 联想 → 遗忘」,巩固层条目召回时优先注入、命中越用越稳、强关联主题顺带想起;
-- **遗忘可逆**:低置信 + 30 天未命中进 `dormant`(降权不删),被重新提起/命中/edit 就回到 `active`;
-- **改口覆盖**:「我住在杭州」→「我住在成都」时旧条目标记 `superseded`,永不注入,但 `edit` 仍可翻案;
-- **重复观察强化**:几乎一字不差地又说一遍,不新建条目,而是把已有条目的置信度 +0.1。
-
-**可见**
-
-- **记忆识海可视化**。在 2D、3D、星云和人脑模拟之间切换，查看记忆与联想。支持原始与巩固记忆切换、时间轴回放、搜索高亮和悬停卡片。
-- **重建质量可观测**:默认只保存累计统计，可选开启逐轮 JSONL 审计日志,「原始检索碎片 ↔ 重建后片段」同屏对比 + 注入方式/耗时/跳过原因,零额外注入、零 token 成本;
-- **设置页直接改开关**:DSH 设置里多一页「回忆重建」,14 个常用开关可点、可拖数字、可回滚;改动写进插件自己的覆盖层,重启后生效——不用去翻 `cordis.yml`。
-
-**检索**
-
-- **中文召回不再"整句一个词元"**:内置分词切成「拉丁词 ∪ 中文二元组」,FTS5 严格 AND 之外补四条召回通道(宽松 OR、LIKE 覆盖度、单字覆盖、字符 n-gram 语义),RRF 融合后再语义精排——中文 recall@5 从 **0%** 提到 **70.0%**(附可复跑评测脚本)。
+*从左往右看，同一批模拟记忆从 5 条增加到 80、260、651 条。点击图片可查看原图。*
 
 ## 安装
 
-前置:
+需要 DeepSeek Harness `>=0.1.0-rc.2`、Node.js `>=22.16.0`，以及至少一个已有数据的[记忆源](#支持的记忆源)。原插件继续负责记录对话，本插件以只读方式访问它的记忆库。
 
-- DeepSeek Harness `>=0.1.0-rc.2`;
-- Node ≥ 22.16.0(需要内置 `node:sqlite`);
-- 已安装并运行过任一受支持的记忆插件(见[支持的记忆源](#支持的记忆源),共 18 种),且已有记忆数据;装了多个也没关系,`auto` 会把它们融合起来读。
+以下命令将插件安装到桌面配置。使用其他配置时，将 `desktop` 换成对应的 profile 名称。
 
 ```bash
-dsh plugin --profile <你的配置文件名> add dsh-recall-rebuild
+dsh plugin --profile desktop add dsh-recall-rebuild
 ```
 
-安装后无需手动改 profile 的 `cordis.patch.yml`(包内组合层自动插入插件行)。如需覆盖配置,在 profile 的 `cordis.patch.yml` 写**顶层裸 patch**(同 id 再 insert 会报 duplicate loader entry,按行整体替换、不深合并):
+1. 完全退出并重新打开 DSH。在侧边栏进入 **记忆识海**，先看「原始记忆」。
+2. 搜索一个你记得提过的关键词。悬停查看内容，点击节点突出与它相连的记忆。
+3. 点击右下角的 **回放**。将时间轴拖回最左端可以重新从空白开始，拖到最右端显示全部已载入的记忆。
 
-```yaml
-- id: recall-rebuild
-  name: dsh-recall-rebuild
-  config:
-    enabled: true
-    rebuild:
-      maxResults: 5
-      maxOutputChars: 800
-      timeoutMs: 8000
-    inject:
-      strategy: replace   # replace = 批次内已有本插件注入时原位替换; append = 一律追加(两者都只动末尾)
-    sea:
-      view: 3d            # 记忆识海默认用 3D 视角打开
-      depth: 0.6
-```
+若面板为空，在支持斜杠命令的界面输入 `/recall-rebuild sources`，核对插件检测到了哪些记忆库。新安装时「巩固记忆」可能还没有内容。
 
-> 装插件后需要**完全退出并重开 DSH 桌面端**,侧边栏面板才会出现(客户端 bundle 在启动时装配)。
+## 记忆识海
+
+四种视图共享当前数据源、搜索词和回放进度。下方截图来自 v0.1.42 的实际界面，使用同一批 **651 条模拟记忆和 1,266 条联想**。点击任一截图可查看大图。
+
+| 2D · 查看分布 | 3D · 观察前后层次 |
+| --- | --- |
+| [![2D 以颜色区分记忆类型，显示当前节点之间的联想](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea.png) | [![3D 在相同布局上增加纵深，近处节点更亮](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-3d.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-3d.png) |
+| 保留原来的平面布局。颜色区分类型，大小和亮度反映置信度、联想强度及状态。 | 沿用原有的空间采样算法。旋转时可看出远近，光点会沿已有联想移动。 |
+| **星云 · 看星系逐渐形成** | **人脑模拟 · 看神经枝杈生长** |
+| [![星云中的明亮星核、旋臂和星尘](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-nebula.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-nebula.png) | [![人脑模拟中真实记忆周围的短枝逐渐形成脑形](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-brain.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-brain.png) |
+| 先出现零散星点，再形成星团、星核、旋臂和星尘。可切换旋转方向及 0.5×、1×、2× 三档速度。 | 每条记忆在自己的位置长出短枝。画布没有预绘的脑壳，回放倒退时，对应枝杈也随记忆消失。 |
+
+### 读懂这张图
+
+- **可点击的亮点**对应一条记忆。回放时，早先出现的节点保留空间坐标。没有记忆时，画布上没有星点、连线或脑形轮廓。
+- **原始记忆**直接来自底层记忆库。插件按文本相似度计算候选连线，默认每条记录选取最强的 3 个候选，再合并重复的边。
+- **巩固记忆**是从片段中整理出的稳定事实、行为模式、偏好、关系和情绪。连线来自巩固层保存的联想，权重会随时间衰减。
+- **星尘、树突和脉冲**是视觉效果。相邻的点未必语义相近，脉冲也不表示模型刚刚调用过这条记忆。判断关联时请选中节点，结合卡片和连线查看。
+
+### 视角与回放
+
+| 操作 | 效果 |
+| --- | --- |
+| 拖动、滚轮、回正 | 3D、星云和人脑模拟支持旋转、缩放和恢复默认视角 |
+| 打开齿轮 | 3D 和人脑模拟可调厚度、闲置自转和透视强度，分别保存设置。星云单独保存转速、方向和视角 |
+| 拖动时间轴 | 按当前数据集的创建时间筛选。回放开始时会短暂停在起点，方便看清最初几条记忆 |
+| 切换原始与巩固记忆 | 载入另一组记录，清除选择和搜索，回到该数据源的完整时间范围 |
+
+默认最多显示 1,200 条。超过上限时，原始层保留较新的记录，巩固层按置信度、命中次数和新鲜度选取。回放只覆盖本次载入的数据，不会恢复已经删除的记录。
 
 ## 工作原理
 
-```mermaid
-flowchart LR
-    U["IM 用户新消息<br/>(带 &lt;dsh_im_source&gt; sender)"] --> P["agent/pre-step<br/>(本插件监听,注入追加在末尾)"]
-    P --> K["提取当前用户键<br/>(senderId / chatId)"]
-    P --> Q["构造召回查询<br/>(会话末尾消息)"]
-    Q --> S[("记忆库<br/>prime(SQLite)/ dsh-memory(JSON)/ palace(Markdown)")]
-    S --> F["用户命名空间过滤<br/>(auto/strict/off)"]
-    S -. "碎片累积(pending)" .-> C["睡眠巩固(空闲异步)<br/>聚类 → LLM 抽象 → 联想 → 遗忘"]
-    C --> C2[("巩固层<br/>~/.dsh/recall-rebuild/consolidated")]
-    C2 -. "active 条目 + 联想扩散" .-> F
-    F --> R["LLM 重建式回忆<br/>(碎片 → 带语境的回忆片段)"]
-    R --> I["注入回忆片段<br/>source.kind = plugin:recall-rebuild"]
-    F --> N[("归属索引<br/>~/.dsh/recall-rebuild/namespaces")]
-    F -. 命中候选归属当前用户 .-> N
-    P --> M["模型推理"]
-    I --> M
-    M --> A["回复"]
-    R -. "失败/超时 → 静默跳过" .-> M
-```
+假设你在几次对话中分别提过「我喜欢冰美式」和「最近开始少喝糖」。下次问「今天点什么咖啡」时，插件会检索相关片段，让模型在当前问题下整理这两条偏好。具体回复仍由 DSH 的对话模型生成。
 
-一句话:**提取用户 → 检索 → 用户隔离过滤 → 合并巩固层 → 重建 → 注入**,而不是**检索 → 注入**;碎片在空闲时「睡眠巩固」沉淀为稳定记忆,下次召回优先想起。
+1. **检索**。在 `agent/pre-step` 阶段读取最近的消息，排除先前注入的回忆。默认的 `source: auto` 会同时检索探测到的记忆库，按倒数排名融合（RRF）合并结果并去重。中文检索使用字符二元组等多种匹配方式。
+2. **筛选**。按已识别的用户归属过滤候选，结合当前话题、时效和近期注入情况选择片段。命中的巩固记忆可以带出一跳或两跳联想。
+3. **重建与注入**。默认开启后台预取。预取命中时直接使用已整理的片段，未命中时先注入本轮检索到的原文，并在后台准备重建结果。注入位于消息批次末尾，默认附带来源 ID。
+4. **睡眠巩固**。将检索命中的碎片分组，交给模型提炼长期记忆。重复观察可以强化旧记忆，改口可以替代旧表述。长期未命中的记忆可能休眠，之后仍可唤醒。巩固数据保存在插件自己的目录中。
 
-**与现有插件怎么错开**:
-
-- 注入消息 `source.kind` 用 v4 语义 `plugin:recall-rebuild`,与 prime-memory 的 `plugin:memory` 互不干扰;capture 侧只收 `source.kind==='user'`,天然不被二次捕获;
-- 召回查询只取「人说的话」:构建查询前先剔除本插件的注入与其它插件的原文召回,再取末尾窗口。否则上一轮召回的内容会变成下一轮的检索词,越滚越偏(自我强化回路),且注入会把真正的用户原话挤出窗口;
-- 注入位置:一律**追加在消息批次末尾**(提示词缓存按逐字节前缀命中,插头部或改写历史中部都会在注入点切断前缀,让整段历史缓存每轮全废);`strategy=replace` 只在「本 step 批次里已有本插件自己的注入」时原位替换(同 step 重试场景),其它插件的原文召回**原地不动**。
-
-## 配置项
-
-### 主体
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 总开关 |
-| `dataDir` | `''` | 记忆库目录;空 = `$DSH_HOME/memory` |
-| `source` | `auto` | 记忆来源。`auto` = 探测到几个就融合几个(多库 RRF 融合 + 正文去重);也可显式指定下面任一 id:见[支持的记忆源](#支持的记忆源) |
-| `sourceRefreshMs` | `60000` | 通用记忆源的重读间隔(ms)。prime 每次实时查库;其余 17 个源把条目读进内存换检索速度,靠这个间隔按需重读。`0` = 打开时读一次就定住 |
-
-### 重建 `rebuild.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 重建式回忆开关;`false` 只关掉 LLM 重建,检索/巩固/原文注入照旧(不再复述旧输出) |
-| `maxResults` | `5` | 每轮检索条数 |
-| `maxMemoryChars` | `400` | 单条记忆进重建 prompt 的字符上限 |
-| `maxTotalChars` | `2000` | 重建 prompt 记忆总量上限 |
-| `maxOutputChars` | `800` | 重建片段输出上限。prompt 里的字数要求按它的 90% 生成(`buildRebuildSystem`),不再写死 400 —— 否则模型自己写满 400 就停,调到 800 也用不上 |
-| `temperature` | `0.7` | 重建调用温度 |
-| `maxTokens` | `1024` | 重建调用输出 token 上限 |
-| `timeoutMs` | `8000` | 重建总超时。实测 72 轮阻塞式重建 p50 **6.4s**、p10 4.9s —— 旧的 2800 会让 41/41 次重建**全部**超时,等于注入恒为 0。8s 是「覆盖到 p90 但仍在可接受等待内」的折中 |
-| `ttfbTimeoutMs` | `4000` | **首字预算**:从发出请求到第一个字到达的上限,**是 `timeoutMs` 的子闸而不是第二段预算**。依据是 25 轮带计时的日志 —— 掐断的两次只出 86 / 97 字却花掉 4186 / 4194ms(按实测 130–170 字/秒写完不到 1 秒),时间全花在「等开口」上;完整成功的两次是 4323 / 5005ms 产出 558–725 字。一个总闸门对这两种情况一视同仁,于是「模型排队、首字迟迟不来」也要等满 8 秒才被告知本轮没有记忆。加子闸后最坏等待从 `timeoutMs` 砍到本值;首字到了只是撤闸,生成仍受 `timeoutMs` 约束,最坏总时长一分钟都不多。日志里 `timedOutPhase` 会写明 `ttfb` 还是 `gen` |
-| `prefetch` | `true` | **下一轮预取**:重建在后台算好、下一轮直接注入,`agent/pre-step` 不再等 LLM。命中时零等待;未命中时按 `prefetchFallbackMode` 决定怎么办 |
-| `prefetchFallbackMode` | `raw` | 预取未命中时:**`raw`**(默认)0 等待,直接把本轮检索到的原文碎片顶上去,同时后台为该键预取下一轮; **`wait`** 当轮阻塞补做一次重建(最多等 `prefetchFallbackTimeoutMs`); **`skip`** 未命中就跳过本轮注入。默认改成 `raw` 的依据:96 轮日志回放里,3500ms 预算内 LLM 重建**一次都没完整成功**(成功的 3 次耗时 4194 / 4323 / 5005ms),8 次补做里 6 次最终也只是原文碎片 —— 等 3.9 秒和不等产出完全相同 |
-| `prefetchFallbackTimeoutMs` | `3500` | 仅 `prefetchFallbackMode='wait'` 时生效:补做**愿意等多久**。`timeoutMs` 是「一次重建最多花多久」(8s,防止自掐),两者目的不同。超预算就提前放弃、降级为原文碎片注入。设 `0` 表示不额外限制(等于 `timeoutMs`) |
-
-### 注入 `inject.` / 查询 `query.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `inject.strategy` | `replace` | `replace` = 批次内已有本插件注入时原位替换(同 step 重试);`append` = 一律追加。两者都只动批次末尾 |
-| `inject.maxChars` | `1200` | 注入正文单条上限 |
-| `inject.includeSources` | `true` | 注入时附记忆来源 id 标注 |
-| `query.tailMessages` | `8` | 召回查询取会话末尾消息条数 |
-| `query.maxChars` | `1200` | 召回查询字符上限 |
-
-### 用户隔离 `user.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `isolation` | `auto` | `auto` 剔除「明确属于其他用户」的记忆(无主记忆默认可见,命中后归位);`strict` 只注入已归属当前用户的记忆(新用户零记忆起步);`off` 不过滤。桌面直接对话自动不隔离 |
-| `isolationDir` | `''` | 归属索引目录;空 = `<DSH_HOME>/recall-rebuild/namespaces` |
-| `sourceTagPattern` | `''` | 覆盖内置 `<dsh_im_source>` 解析正则;不同桥接插件字段不同时自定义(需含一个捕获组取用户 id) |
-
-### 观测 `observability.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `logEnabled` | `false` | 每轮重建审计日志开关(JSON Lines,按天滚动) |
-| `logDir` | `''` | 日志目录;空 = `<DSH_HOME>/recall-rebuild/logs` |
-| `includeFragments` | `false` | 开启审计日志后，控制是否额外记录查询、原文碎片和原文降级正文。关闭此项时，生成的重建片段、用户键和来源 ID 仍会写入审计日志。 |
-| `statsEnabled` | `true` | 是否写统计文件 `stats.json`(30s 节流) |
-| `retainDays` | `30` | 按天日志保留天数;只删自己命名的 `recall-YYYY-MM-DD.log`。`0` = 永不删除 |
-
-### 睡眠巩固 `consolidate.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 睡眠巩固总开关 |
-| `dir` | `''` | 巩固层目录;空 = `<DSH_HOME>/recall-rebuild/consolidated` |
-| `minFragments` | `40` | 待巩固碎片累积多少条触发一次。实测产出 114 条/天,旧值 20 太容易触发,8 天就会撞上 `sea.maxNodes`。线上长期卡在 27–31 条(差 9 条),巩固与遗忘一起停摆 —— 补 `pendingMaxAgeMs` 兜底 |
-| `minIntervalMs` | `28800000` | 距上次巩固最短间隔(8h) |
-| `pendingMaxAgeMs` | `43200000` | 待巩固队列的**最大积压时长**(12h):条数不够 `minFragments` 但最老的一条已经放了这么久,也照常触发。没有它,线上 27–31 条的 pending 永远够不到 40,巩固与遗忘扫描会一起饿死;设 `0` 退回「只按条数触发」 |
-| `checkIntervalMs` | `3600000` | 定时检查间隔(1h) |
-| `maxFragmentsPerRun` | `50` | 单次巩固最多处理碎片数 |
-| `clusterThreshold` | `0.25` | 聚类相似度阈值(同主题碎片 ≥ 阈值归为一簇) |
-| `maxCluster` | `8` | 单簇最多碎片数 |
-| `mergePrefixMin` | `2` | 同前缀簇合并门槛:剥掉「用户倾向/习惯/希望…」这类模板词后话题前缀相同的簇,达到这个数量就合并;`0` 关闭 |
-| `semanticLinkThreshold` | `0.2` | 跨轮语义补边的相似度门槛(新记忆连到已有记忆);`0` 关闭。略松于 `clusterThreshold`,因为跨轮连接本就该宽一点 |
-| `semanticLinkMax` | `3` | 每条新记忆最多补几条语义边(防止热点条目连成星形) |
-| `maxOutputChars` | `400` | 单条巩固输出字符上限 |
-| `temperature` | `0.4` | 巩固调用温度(低于重建,求稳) |
-| `maxTokens` | `1024` | 巩固调用输出 token 上限 |
-| `timeoutMs` | `20000` | 单簇巩固超时(离线任务可放宽) |
-| `confidenceThreshold` | `0.4` | 遗忘阈值的**基准线**:置信度高于它只会把休眠窗口拉长,不再直接豁免休眠(见 `dormantDays`) |
-| `dormantDays` | `30` | **基准**沉默天数。实际窗口 = `dormantDays × (1 + 4×(confidence − confidenceThreshold))`,即 0.4 → 30 天、0.65 → 60 天、0.9 → 90 天。旧实现里「置信度 ≥ 阈值就永不休眠」,而线上 339 条 active 有 284 条(84%)满足休眠条件、条目又多建于 11 月底 —— 按旧逻辑会在 12 月底**同一天**集体休眠。抬高置信度现在只是「睡得晚些」,不再等于「不睡」 |
-| `reviveSimilarity` | `0.15` | 休眠条目被本轮碎片「重新提起」的相似度门槛 |
-| `activeMinSimilarity` | `0.2` | **active 条目进入本轮的相似度门槛**。旧实现 active 无条件注入 + `priority` 恒 10,339 条稳定条目每轮都会挤掉真实检索结果(实测 79 轮里巩固条目出现 524 次、底层碎片只有 146 次)。0.2 是拿真实碎片回放标定的:平均每轮 7.3 条过线,p90 15;`0` 退回旧行为 |
-| `maxEntries` | `1200` | 巩固层**存储**上限(不只是识海投影)。超限时按 `keepScore` 淘汰最低分,连同其联想边;`0` 关闭。实测曾以 99 条/天增长 |
-| `supersedeThreshold` | `0.6` | 改口覆盖阈值(字符子序列比例) |
-| `reinforceThreshold` | `0.85` | 重复观察强化阈值(几乎一字不差则上调置信度) |
-| — | — | 一次扫描最多睡多少条由 `forgetSleepBudget` 内部按活跃条数的 10%(至少 4 条)限流,不单独开放配置 —— 目的是把「集体休眠」摊到多轮,而不是让某个时间点一次掉半库 |
-
-### 命令 `commands.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 巩固层交互命令总开关 |
-| `name` | `recall-rebuild` | 注册的命令名(不含前导 `/`);与其它插件冲突时改名 |
-
-### 记忆识海 `sea.`
-
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 面板总开关;`false` = 不挂载 `/recall-rebuild/sea/` 路由 |
-| `maxNodes` | `1200` | 最多渲染多少个节点(超出时按 `keepScore` 淘汰**置信度低 × 命中少 × 更老**的那些,不再单纯丢最老的)。实测 900 条以内 2D 稳定 60fps;再多靠 3D 的按帧降级兜底(先减边、再只画点) |
-| `source` | `raw` | 默认数据源:`raw` = 底层记忆库(开箱即见),`consolidated` = 巩固后的稳定条目 |
-| `rawLinkThreshold` | `0.12` | 原始层连边阈值:两条记忆的字符 n-gram 余弦超过它才连线(越低线越密) |
-| `view` | `2d` | 初始视图可设为 `2d`、`3d` 或 `nebula`。人脑模拟可从面板选择。下次打开会沿用上次选择。 |
-| `depth` | `0.6` | 3D 脑「厚度」(厚/宽比,0.3–0.9):0.42 扁平、0.60 接近真实比例、0.85 偏厚 |
-| `perspective` | `soft` | 3D 透视强度:`soft` = 温和(近似正交,形状稳),`strong` = 强烈(近大远小明显) |
-| `fissure` | `true` | 3D 是否留**纵向裂**(左右半球之间的缝);`false` 时点会连成实心椭球 |
-| `autoRotate` | `false` | 3D 闲置时是否缓慢自转(≈6°/s);默认静置,拖过才动。星云自转与方向**不读这一项**,它自己记在 `sea.optsNebula` |
-
-> `sea.*` 只是**首次打开时的默认值**。用户在面板里动过(切模式、改厚度、转相机)之后,以浏览器 localStorage 为准,不再被配置覆盖——配置是"出厂设置",不是"强制设置"。
+模型重建和巩固会使用 DSH 配置的模型额度。需要直接核对原文时，可以设置 `rebuild.enabled: false`。此时仍会检索和注入原文，巩固有独立开关。
 
 ## 支持的记忆源
 
-`source: auto` 会探测下表的全部 18 个源,命中几个就打开几个并做 **RRF 融合**(每路取 `max(limit*3, 12)` 条参与融合),再按正文前 120 字归一化去重——同时装两三个记忆插件也不会互相遮蔽。也可以用 `source: <id>` 只读其中一个。
+内置 18 种适配器。可用顶层 `source` 指定一个 ID，例如 `prime`。面板的 `sea.source` 则决定打开时先看原始记录还是巩固结果。
+
+<details>
+<summary>查看 18 种记忆源、存储格式和探测路径</summary>
 
 | id | 对应插件 | 存储形态 | 探测路径 |
 | --- | --- | --- | --- |
@@ -262,357 +94,225 @@ flowchart LR
 | `dsh-memory` | @max-null/dsh-memory | JSON | `$DSH_HOME/storages/memory.json`、`<cwd>/.dsh/storages/memory.json` |
 | `memory-engine` | dsh-memory-engine / @wilshi/dsh-memory-engine | JSON | `$DSH_HOME/memory-engine/memories.json` |
 | `tiers` | dsh-memory-tiers | JSON 分层 | `$DSH_HOME/storages/memory/`(`L1/L2/L3/DL1/DL2/DL3.json`) |
-| `memory-vector` | @restregular/dsh-memory | JSONL | `<storeDir>/{global.jsonl,projects/*.jsonl}`(`storeDir` 默认是**启动目录下的 `.dsh-memory`**,不是 `$DSH_HOME/memory-vector` —— 后者是上游的模型安装根);同名 `.vec` 边车里的稠密向量一并读取 |
-| `gate` | dsh-memory-gate | SQLite | `$DSH_HOME/memory/cbdc.sqlite`,表 `claims`;读通用嗅探,过滤 `superseded`/`tombstoned` |
+| `memory-vector` | @restregular/dsh-memory | JSONL | `<storeDir>/{global.jsonl,projects/*.jsonl}`（默认目录为启动目录下的 `.dsh-memory`）。同名 `.vec` 边车里的稠密向量一并读取 |
+| `gate` | dsh-memory-gate | SQLite | `$DSH_HOME/memory/cbdc.sqlite`，表 `claims`，过滤 `superseded`/`tombstoned` |
 | `auto-memory` | dsh-auto-memory | Markdown 单文件 | `$DSH_HOME/memory/_user/`、`$DSH_HOME/memory/--<slug>--/` 下的 `*.md` |
 
-> `$DSH_HOME` 默认 `~/.dsh`。**读取**分两类:15 个源共用通用读取原语(SQLite 嗅探、`markdown` / `json` / `jsonl` 三类文件)并交给 `makeTextStore`(其中 9 个是文件源、6 个是 SQLite 源);`prime`、`palace`、`dsh-memory` 各有专用解析(prime 读 `l1_records` + FTS5,palace 按 `##` 章节切分,dsh-memory 按 `unit.tables.blocks` 并过滤未审核/隔离条目)。**检索**只有两个出口:prime 走自己的 FTS5 + LIKE + 字符 n-gram 五路融合,其余 17 个源(含 palace 与 dsh-memory)全部落到 `rankDocHits` 这同一个打分函数。
+`$DSH_HOME` 默认为 `~/.dsh`，`<cwd>` 表示 DSH 的启动目录。大部分记忆源在内存中检索，数据量较大时重新读取会增加耗时。可用 `sourceRefreshMs` 调整刷新间隔。
 
-> 新增一个源只需在 `src/sources/registry.ts` 里加一条 `SourceSpec`,不必改配置面。用 `/recall-rebuild sources` 可以查看本机探测结果。
+</details>
 
-## 长期记忆子系统:睡眠巩固与联想扩散
+## 管理长期记忆
 
-类比人脑:**底层记忆插件 = 海马体**(即时捕获碎片),**本插件的巩固层 = 新皮层**(把碎片沉淀为稳定记忆)。这层只存在本插件自己的目录(`~/.dsh/recall-rebuild/consolidated/`),底层记忆库始终保持只读。
+以下命令依赖宿主的命令服务。管理操作仅影响本插件维护的巩固层。
 
-**一次巩固(空闲异步,不阻塞对话)做什么**:
-
-1. **累积**:每轮检索命中的碎片进入 `pending.json`(去重、限量);
-2. **聚类**:纯本地按 2-gram 相似度把同主题碎片分簇(无需 LLM、零成本);
-3. **LLM 抽象**:每簇提炼为 1-3 条稳定长期记忆(`stable-fact / pattern / preference / relationship / mood`),忽略一次性噪音;
-4. **联想扩散**:同簇条目两两建边(`links.json`,端点含本轮被强化的旧条目)。扩散走两跳:一跳带出同簇条目,二跳再带出它连着的那一层(分数更低)。边权按 30 天半衰期衰减,门槛 `DIFFUSE_OPTS.hop1Min/hop2Min = 0.5`(`src/recall.ts`)。反复提起时边权累加、`at` 前移,衰减被抵消——**用得越多的联想越牢**;跨簇不连边(无关话题只是碰巧同一轮被巩固,连上就是噪音);
-5. **遗忘与唤醒(双向)**:低置信 + 30 天未命中 → `dormant`(召回降权,不删除、不写底层库);休眠条目被重新提起(`reviveSimilarity`)、被命中、被 `edit` 修正,就回到 `active`。遗忘可逆——「一时想不起来」不等于「永久失忆」;
-6. **越用越稳**:每次命中 `touchCount+1` 且置信度小幅上调(封顶 0.95),高置信条目优先注入;
-7. **改口覆盖**:「我住在杭州」→「我住在成都」,新记忆不会和旧记忆并存打对台——字符子序列分足够高且只差一个值时,旧条目标记 `superseded` 并指向新条目:永不注入、永不被命中唤醒,但 `edit` 仍可翻案。判断用字符 LCS 而非 Jaccard,因为改口的差异只占一个槽位,词袋相似度会被稀释到 0.25 而漏判;
-8. **重复观察强化**:同一件事又被观察到(几乎一字不差,阈值 `reinforceThreshold` 高于改口的 `supersedeThreshold`)时,不新建条目,而是把已有记忆的置信度上调 0.1——比召回命中的 0.05 更强,因为「用户又亲口说了一遍」是比「检索又匹配到」更硬的证据。
-
-触发:启动后空闲 10s 查一次,之后每 `checkIntervalMs` 查一次;pending 达标且距上次巩固超 `minIntervalMs` 才真正执行;失败保留 pending 下次再试。
-
-**定位**:它不替代底层记忆插件,也不重复存储——底层负责「记住」,巩固层负责「把记住的东西变成稳定的自己」。
-
-## 管理长期记忆(命令)
-
-在支持 `/` 命令的 DSH 界面输入(宿主没有命令服务时自动跳过,不影响插件主体):
-
-| 命令 | 作用 |
+| 命令 | 用途 |
 | --- | --- |
-| `/recall-rebuild list [--all]` | 查看长期记忆:类型 / 置信度 / 命中次数 / 更新时间;dormant 单独标出。已识别的 IM 用户在隔离模式下只能查看自己的条目 |
-| `/recall-rebuild now` | 立即触发一次睡眠巩固(绕过最短间隔;pending 为空时提示) |
-| `/recall-rebuild edit <id> <新内容>` | 修正一条记忆的内容;改完即抬置信度并回到 `active`,改口能真的救回一条将遗忘的记忆 |
-| `/recall-rebuild forget <id>` | 主动删除一条记忆及其联想边(显式操作,不写底层库) |
-| `/recall-rebuild normalize` | 按真实证据重算全部记忆的置信度与命中次数(见下方「数据迁移」);自动迁移只在版本落后时跑一次,这是手动兜底 |
-| `/recall-rebuild sources` | 列出 18 种记忆源在本机的探测结果(✓ 已找到 / · 未找到),并显示当前生效的 `source`——排查「为什么没召回」先看这里 |
-| `/recall-rebuild help` | 显示用法 |
+| `/recall-rebuild sources` | 查看探测结果和当前使用的记忆源 |
+| `/recall-rebuild list [--all]` | 查看长期记忆的 ID、类型、置信度和状态 |
+| `/recall-rebuild now` | 立即尝试巩固待处理的碎片 |
+| `/recall-rebuild edit <id> <新内容>` | 修正一条长期记忆并恢复为活跃状态 |
+| `/recall-rebuild forget <id>` | 删除一条长期记忆及其联想。原始记录仍保留在来源库中 |
+| `/recall-rebuild normalize` | 按现有证据重算巩固记忆的置信度与命中次数 |
+| `/recall-rebuild help` | 查看命令帮助 |
 
-IM 用户在 `auto` 和 `strict` 下只可查看、编辑和删除自己的巩固条目，`--all` 不扩大权限。无主巩固条目（包括旧版可能混合多人的内容）不会注入已识别的 IM 对话。桌面管理视图和 `off` 模式仍可查看全部，执行全局 `now` 和 `normalize`。
+### 多人会话与数据范围
 
-## 记忆识海:把长期记忆画成一颗正在长成的大脑
+在 `auto` 或 `strict` 模式下，已识别的 IM 用户只能查看和修改自己的巩固条目。`--all` 不扩大权限。`now`、`normalize` 是全局操作，供桌面管理或关闭隔离的场景使用。
 
-记忆不只是数据,它也可以**被看见**。装好后侧边栏会多一个「记忆识海」面板,把记忆投影成一片深空里的点云。
+原始记录的归属依赖桥接消息和本地索引。`auto` 可能让用户看到尚未确定归属的原文。`strict` 需要已有的归属索引。无法识别身份时会按桌面对话处理。多人共用且内容敏感时，请为不同用户分开底层记忆库和插件数据目录。
 
-![记忆识海:把记忆画成一片深空点云](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea.png)
+## 配置项
 
-> 真机截图(2D):301 条记忆、698 条联想,左下角是各记忆源的条数分布,顶部中间可切「巩固记忆 / 原始记忆」,底部时间轴能回放这颗大脑是怎么长出来的。
+打开 **设置 → 回忆重建** 可查看累计统计、调整常用选项或还原改动。保存后会写入 `$DSH_HOME/recall-rebuild/override.json`，重启 DSH 后生效。页面中标为「已覆盖」的选项优先于宿主配置。
 
-![记忆识海 3D:同一批点沿纵深撑开成球状点云](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-3d.png)
+安装时插件会自动注册。需要调整更多选项时，在当前 profile 的 `cordis.patch.yml` 中按已有 ID 配置，避免重复插入同一个插件。下面的例子让识海首次打开时使用 3D，同时保留默认的原文回退策略。
 
-> 同一份数据的 3D 模式:点是记忆、线是联想,按深度做亮度与尺寸衰减,所以近处的点亮、远处的点淡,转动时能看出体积。
+```yaml
+- id: recall-rebuild
+  name: dsh-recall-rebuild
+  config:
+    enabled: true
+    source: auto
+    rebuild:
+      prefetch: true
+      prefetchFallbackMode: raw
+    sea:
+      source: raw
+      view: 3d
+      depth: 0.6
+      maxNodes: 1200
+```
 
-### 两个数据源,顶部一键切
+### 识海显示选项
 
-- **原始记忆**(默认):直接读底层记忆库(灵枢 / mnemon / prime / palace / dsh-memory 都支持),库里有什么就画什么——**装完打开就有东西看**,不需要先跑一轮巩固。原始层没有现成的边,连线按两条记忆的字符 n-gram 余弦相似度现算(每点只留最强的 3 条,阈值 `sea.rawLinkThreshold`);
-- **巩固记忆**:画 `memories.json` 与 `links.json`,也就是「睡眠巩固」把碎片聚类重写之后的稳定条目——22 类配色(按色族分组)、边是真实的联想强度(带 30 天半衰期衰减)。新装时这里通常是空的,因为还没跑过巩固。
-
-两层的差别正是巩固层存在的理由:**原始层密度高但语义重复**(同一件事说过五遍就是五个点),巩固层把重复的收敛成一条。先看原始层的「毛球」,再看巩固层的「骨架」,能直观看出蒸馏做了什么。
-
-### 2D / 3D:两种看法,同一份数据
-
-标题右侧可切换 `2D`、`3D`、`星云` 和 `人脑模拟`。除 2D 外，其他视图均可点击「回正」或打开齿轮调整参数。
-
-**2D** 是正面视角:一眼看清形状与分布,拖拽浮层、悬停卡片、搜索高亮、时间轴回放全都在这一层。**3D** 把同一批点沿纵深撑开成一颗真的球状点云:
-
-| 操作 | 效果 |
-| --- | --- |
-| 按住拖动 | 360° 旋转(带惯性,松手继续滑一小段) |
-| 滚轮 | 拉近 / 推远(视距 1.2–8.0) |
-| 双击 / 点「回正」 | 回到默认视角(−27°, 12°) |
-| `⚙` | 展开 3D 参数浮层 |
-
-切换不是硬切:点会**平滑地飞进纵深**(500ms 缓动),3D 画布同时淡入;切回 2D 反向再来一遍。**上次用的模式与相机角度会记住**(localStorage 的 `sea.mode` / `sea.cam3d` / `sea.opts3d`),下次打开还是那个视角。星云同理,用自己的 `sea.camNebula` 与 `sea.optsNebula`。
-
-**关键约束:2D 一个像素都没改。** 3D 复用 2D 的同一套拒绝采样来决定 (u, v),只额外算一个 z,所以两种模式下每个点的平面位置**逐位相同**(verify 里 `uvMismatch 0` 守的就是这条)。`morph=0` 时 3D 渲染器画出来的就是 2D 那一帧。
-
-### 3D 参数浮层(`⚙`)
-
-| 参数 | 档位 | 说明 |
+| 配置 | 默认值 | 作用 |
 | --- | --- | --- |
-| **大脑厚度** | 0.42 / **0.60** / 0.85 | 厚/宽比。0.42 扁平(像俯视图),0.60 接近真实比例,0.85 偏厚(像一颗饱满的球) |
-| **闲置自转** | **关** / 开 | 开启后约 6°/s 缓慢自转;一旦手动拖动就自动关掉(否则会跟你抢方向) |
-| **透视强度** | **温和** / 强烈 | 温和 = 视距 5.0,近似正交、形状稳;强烈 = 视距 1.8,近大远小明显 |
+| `sea.enabled` | `true` | 启用识海面板路由 |
+| `sea.source` | `raw` | `raw` 显示原始记忆，`consolidated` 显示巩固记忆 |
+| `sea.view` | `2d` | 配置接受 `2d`、`3d`、`nebula`。人脑模拟可在面板选择，也可用 `?view=brain` 打开 |
+| `sea.maxNodes` | `1200` | 画布上限为 50 到 3,000 条。修改此项不会删除存储中的记忆 |
+| `sea.rawLinkThreshold` | `0.12` | 原始记忆的字符 n-gram 余弦相似度门槛，调高后连线会减少 |
+| `sea.depth` | `0.6` | 3D 和人脑模拟的厚宽比。面板提供 0.42、0.60、0.85 三档 |
+| `sea.perspective` | `soft` | `soft` 为温和透视，`strong` 加强近大远小的效果 |
+| `sea.fissure` | `true` | 控制左右半球之间的间隙 |
+| `sea.autoRotate` | `false` | 3D 和人脑模拟的初始闲置自转开关。星云默认逆时针自转，1× 时每 150 秒转一圈 |
 
-配置里的 `sea.depth`、`sea.autoRotate` 和 `sea.perspective` 提供初始值。调整后，3D 和人脑模拟会分别保存各自的视角和设置。
+视图、相机和显示选项会在浏览器本地保存。调整配置后若仍看到上一次的视角，可使用「回正」并在齿轮中调整选项。
 
-### 人脑模拟
+<details>
+<summary>检索、重建与注入参数</summary>
 
-选择「人脑模拟」或用 `?view=brain` 直接进入。全息表面显示左右半球、脑沟、小脑和脑干。装饰粒子只用于描绘轮廓，可点击的亮点对应真实记忆，脉冲沿已有联想传播。局部亮起是视觉效果。视角和设置分别保存在 `sea.camBrain` 和 `sea.optsBrain`，普通 3D 继续使用原版点云渲染器。
+| 配置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `enabled` | `true` | 插件总开关 |
+| `dataDir` | 空 | 记忆库目录，默认使用 `$DSH_HOME/memory`。其他来源的探测路径见记忆源表 |
+| `source` | `auto` | 合并可用来源，或填一个来源 ID |
+| `sourceRefreshMs` | `60000` | 通用源按需重读间隔，单位为毫秒。设为 0 仅在打开时读取，prime 实时查库 |
+| `query.tailMessages` | `8` | 用于生成查询的最近消息数 |
+| `query.maxChars` | `1200` | 查询字符上限 |
+| `rebuild.enabled` | `true` | 使用模型整理片段，关闭后直接注入检索原文 |
+| `rebuild.maxResults` | `5` | 每轮检索条数 |
+| `rebuild.maxMemoryChars` | `400` | 单条记忆进入重建提示词的字符上限 |
+| `rebuild.maxTotalChars` | `2000` | 所有输入记忆的字符上限 |
+| `rebuild.maxOutputChars` | `800` | 重建片段的字符上限 |
+| `rebuild.temperature` | `0.7` | 重建采样温度 |
+| `rebuild.maxTokens` | `1024` | 重建输出的 token 上限 |
+| `rebuild.timeoutMs` | `8000` | 一次重建的总超时，单位为毫秒 |
+| `rebuild.ttfbTimeoutMs` | `4000` | 等待首字的毫秒数，包含在总超时中 |
+| `rebuild.prefetch` | `true` | 在后台提前生成重建片段 |
+| `rebuild.prefetchFallbackMode` | `raw` | 未命中预取时，`raw` 注入原文，`wait` 等待重建，`skip` 跳过本轮注入 |
+| `rebuild.prefetchFallbackTimeoutMs` | `3500` | `wait` 模式下本轮可等的毫秒数。设为 0 只受重建总超时约束 |
+| `inject.strategy` | `replace` | 同一批次重试时替换本插件已有注入，`append` 始终追加 |
+| `inject.maxChars` | `1200` | 单次注入的字符上限 |
+| `inject.includeSources` | `true` | 附带记忆来源 ID |
 
-### 星云
+</details>
 
-选择「星云」可看到围绕银心持续转动的旋臂。星尘沿旋臂流动，内圈的恒星转得更快。星云独立保存相机和设置，分别使用 `sea.camNebula` 与 `sea.optsNebula`。
+<details>
+<summary>睡眠巩固与联想参数</summary>
 
-| 操作 | 效果 |
-| --- | --- |
-| 按住拖动 | 调整方向和倾角，拖动期间暂停自转 |
-| 滚轮或「回正」 | 调整视距或恢复默认视角 |
-| 齿轮 → 旋转方向 | 默认逆时针，可切换为顺时针 |
-| 齿轮 → 旋转速度 | 0.5×、1×、2× 三档。默认 1× 时旋臂每 150 秒转一圈 |
-| 齿轮 → 闲置自转 | 默认开启，关闭后可手动观察 |
-| `?view=nebula&nebSpeed=2&nebSpin=cw` | 直接打开星云，顺时针双倍速旋转 |
+下表的键均位于 `consolidate` 下。默认每小时检查一次，在距上次巩固满 8 小时后，积累 40 条片段或最早的片段等待 12 小时即可触发。手动执行 `now` 可以提前处理已有片段。
 
-### 面板细节
+| 键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `enabled` | `true` | 启用睡眠巩固 |
+| `dir` | 空 | 默认目录为 `$DSH_HOME/recall-rebuild/consolidated` |
+| `minFragments` | `40` | 触发巩固的待处理片段数 |
+| `minIntervalMs` | `28800000` | 两轮自动巩固的最短间隔 |
+| `pendingMaxAgeMs` | `43200000` | 最老片段达到该时长时放宽数量限制。设为 0 关闭此条件 |
+| `checkIntervalMs` | `3600000` | 检查间隔 |
+| `maxFragmentsPerRun` | `50` | 单轮处理的片段上限 |
+| `clusterThreshold` | `0.25` | 同主题聚类相似度门槛 |
+| `maxCluster` | `8` | 单簇片段数上限 |
+| `mergePrefixMin` | `2` | 合并同话题前缀簇的数量门槛。设为 0 关闭合并 |
+| `semanticLinkThreshold` | `0.2` | 跨轮创建联想的相似度门槛。设为 0 关闭跨轮补边 |
+| `semanticLinkMax` | `3` | 每条新记忆最多增加的跨轮联想数 |
+| `maxOutputChars` | `400` | 单条巩固结果的字符上限 |
+| `temperature` | `0.4` | 巩固采样温度 |
+| `maxTokens` | `1024` | 模型输出的 token 上限 |
+| `timeoutMs` | `20000` | 处理单簇的超时，单位为毫秒 |
+| `confidenceThreshold` | `0.4` | 休眠计算的置信度基准 |
+| `dormantDays` | `30` | 未命中的基准天数。置信度较高的记忆会保持活跃更久 |
+| `reviveSimilarity` | `0.15` | 重新提起时唤醒休眠记忆的相似度门槛 |
+| `activeMinSimilarity` | `0.2` | 选取与当前话题相关的活跃记忆。设为 0 关闭此过滤 |
+| `maxEntries` | `1200` | 巩固层存储上限，允许 100 到 3,000 条。超限会淘汰低分条目及其联想 |
+| `supersedeThreshold` | `0.6` | 判断新表述是否替代旧表述的相似度门槛 |
+| `reinforceThreshold` | `0.85` | 判断重复观察并强化已有记忆的相似度门槛 |
 
-- **点是记忆,线是联想**:记忆类型各有配色(巩固层五类 + 各记忆源分色族,共 22 类;图例只显示前 7 类,其余合并),线的亮暗就是联想强度;
-- **越用越像大脑**:节点少时是零星星点,几百条之后边缘因为密度自然形成亮的皮层带、内部保持通透——形状是**点自己长出来的**,不画任何 3D 网格;
-- **零记忆时留一个很淡的虚线框架**,像一张还没开始填的蓝图;到 140 条左右框架完全消失(3D 下框架还会随视角淡出,正面才看得见);
-- **可以问它**:搜索框按内容过滤,悬停看记忆卡片,底部时间轴能回放「这颗大脑是怎么长出来的」。
+</details>
 
-面板使用 Canvas 2D 和浏览器原生 ES 模块。四种视图各有独立画布，共享同一批记忆、搜索和回放进度。面板由宿主通过同源 iframe 加载，路径为 `/recall-rebuild/sea/`，通过只读接口获取数据。
+<details>
+<summary>用户归属、统计和命令参数</summary>
 
-> 装插件后需要**完全退出并重开 DSH 桌面端**面板才会出现(客户端 bundle 在启动时装配)。设计取舍与实现细节见 [docs/memory-sea-brain.md](docs/memory-sea-brain.md)。
+| 配置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `user.isolation` | `auto` | `auto` 排除已归属其他人的原文，`strict` 仅用已归属本人的原文，`off` 关闭隔离 |
+| `user.isolationDir` | 空 | 默认目录为 `$DSH_HOME/recall-rebuild/namespaces` |
+| `user.sourceTagPattern` | 空 | 自定义桥接消息的身份识别正则，需包含用户 ID 捕获组 |
+| `observability.logEnabled` | `false` | 按天写入逐轮审计日志 |
+| `observability.logDir` | 空 | 默认目录为 `$DSH_HOME/recall-rebuild/logs` |
+| `observability.includeFragments` | `false` | 将原始片段写入审计日志，可能包含对话隐私 |
+| `observability.statsEnabled` | `true` | 将累计统计写入 `stats.json` |
+| `observability.retainDays` | `30` | 每日日志保留天数。设为 0 不自动清理 |
+| `commands.enabled` | `true` | 注册管理命令 |
+| `commands.name` | `recall-rebuild` | 命令名，不包含开头的斜杠 |
 
-## 设置页:在 DSH 里直接改开关
+</details>
 
-装好后打开 DSH 的**设置**,左侧导航会多一页 **回忆重建**(图标和识海面板同一个星点)。顶部先是一句话:觉得好用点个 star,遇到问题留言;下面才是真正在用的东西:
+## 常见问题
 
-- **一张运行统计**:轮数 / 命中 / 重建成功 / 注入 / 替换 / 截断 / 部分 / 错误,顺带算出注入率与命中率。判断「这两天的回忆到底变没变好」不用再翻日志。统计是**跨重启累计**的(`~/.dsh/recall-rebuild/logs/stats.json`),标题旁会注明口径 —— 只读进程内存的话每次重启都从 0 开始,看起来像插件从没工作过;页面每 15 秒自动刷一次,且只重画统计区,不会冲掉你正在改的开关;
-- **14 个常用开关**,按三组排:重建(开关 / 预取 / 预取降级 / 降级预算 / 等模型开口 / 输出字数)、注入与巩固(注入方式 / 字数上限 / 巩固开关 / 碎片下限 / 相关性门槛 / 改口阈值 / 容量上限)、识海;
-- **每个开关都写着当前值和宿主配置值**:你改过的行右边会有「已覆盖」小徽章,鼠标停上去能看到 `cordis.yml` 里写的是什么;
-- **一键还原**:底部「还原改动」把所有被覆盖的项清回宿主配置,不用手动删文件。
+**设置和侧边栏里找不到插件怎么办？**
 
-实现上有个必须说清的取舍:**插件的配置是宿主在启动时传进来的,插件没有写回宿主的通道**。所以设置页不直接改 `cordis.yml`,而是往插件目录(`~/.dsh/recall-rebuild/override.json`)写一份**覆盖层**,下次启动时合并到宿主配置之上。由此三条边界:
+确认安装目标和当前运行的 profile 一致，然后完全退出并重启 DSH。使用本地源码时，检查插件目录中是否有 `lib/client.js`、`ui/` 和 `dist/`。只有服务端的部署仍可使用召回功能。
 
-| 事项 | 行为 |
-| --- | --- |
-| 生效时机 | 保存即落盘,但**必须重启 DSH** 才生效(页面会明确提示) |
-| 可以改什么 | 只覆盖白名单里的 14 个字段,其余一律不动 |
-| 写坏了怎么办 | 覆盖文件缺失 / 不是对象 / JSON 坏掉,一律当作没覆盖,绝不因为一个坏文件让插件起不来 |
+**原始记忆里有内容，巩固记忆里却是空的？**
 
-覆盖值同样是「越界就丢」:数字超出范围、枚举不在选项里、类型不对,保存时直接拒绝并提示,不会写进文件。
+巩固需要先积累检索命中的片段。可以在桌面端运行 `/recall-rebuild now` 查看是否有待处理的片段，然后用 `/recall-rebuild list` 确认结果。回到识海，切换一次数据源即可重新读取。
 
-### 设置里没有「回忆重建」这一页
+**为什么回放按钮没有反应？**
 
-先确认三件事,顺序就是从近到远:
+面板需要至少两个不同的有效创建时间才能回放。只有一条记忆、全部记录时间相同或来源没有提供时间时，仍可查看当前视图。
 
-1. **有没有重启**:客户端 bundle 只在 DSH 启动时装配,热加载不会补上导航行。
-2. **插件目录里的客户端文件是不是新的**:装完之后跑一次 `node scripts/sync-plugin.mjs`(或重装插件),然后看 profile 下 `node_modules/dsh-recall-rebuild/lib/client.js` 里有没有 `settings.section`。`lib/` 是手写预编译文件、不在 tsc 产物里,同步脚本 0.1.30 之前只镜像 `ui/` 与 `dist/` —— 服务端更新了、客户端还是旧的,表现就是「页面上什么都没有」。
-3. **检查设置页依赖**。确认 `dsh.client.inject` 包含 `@deepseek-ai/dsh-client-ui-settings` 和 `@deepseek-ai/dsh-client-ui-slots`。
+**如何区分检索命中、重建成功和注入？**
 
-## 观测:怎么判断重建是否真的更好
+打开「设置 → 回忆重建」查看累计统计。检索命中表示找到了候选，重建成功表示实际采用了模型整理的完整结果。回退到原文也能完成注入。累计数据跨重启保留，升级不会重新计算历史数据。
 
-默认只在 `~/.dsh/recall-rebuild/logs/` 保存累计统计。排查时可开启 `observability.logEnabled`，需要原文对照时再开启 `observability.includeFragments`。日志可能包含私人内容。
+**记忆内容不准确时该怎么处理？**
 
-- **`recall-YYYY-MM-DD.log`**:每轮一行 JSON,同一轮里 `fragments`(原始检索碎片)与 `rebuilt`(重建后片段)并排——直接对比同一份记忆的两种呈现,自己判断哪种更「像人」;
-- **`stats.json`** 记录累计轮数、命中、注入等指标。从 0.1.40 起，重建成功只统计实际采用的在线或预取重建结果，不含超时残片和原文降级。升级不会重算历史计数。
-
-字段速览:`round` 轮次、`userKey` 当前 IM 用户、`hitCount` 命中数、`memoryIds` 依据记忆 id、`fragments` 原始碎片、`rebuilt` 重建片段、`injection` 注入方式(`replaced` 原位替换了本插件上一版注入 / `appended` 追加在末尾 / `none` 未注入)、`latencyMs` 耗时、`error` 跳过原因。
-
-> 想运行时真·对比(同一轮同时看到原文召回与重建片段),把 `inject.strategy` 设为 `append`;想零成本对比,看日志即可。
-
-## 检索质量:中文为什么召不回来
-
-底层记忆库里中文占绝大多数,而 SQLite FTS5 的 `unicode61` 分词器**把一整句中文当成一个词元**。原来的查询构造直接用句子里切出的 token 拼 `AND`,于是「用户说他最近特别喜欢吃火锅」这条记忆,用「火锅」「吃火锅」「深夜」去查**全部 0 命中**——记忆存进去了,但永远召不回来。
-
-修法不是换分词器(trigram 对 2 字词同样失效),而是**在应用层把查询切开**:
-
-1. **分词**:拉丁词(过滤停用词)+ 中文二元组(过滤高频虚词二元组)取并集;
-2. **五路召回**:① 严格 FTS(AND,精度最高,权重 1)② 宽松 FTS(OR,扩召回,0.8)③ LIKE 覆盖度打分(整词兜底,1)④ 单字覆盖(unicode61 下唯一能救换说法的通道,0.6)⑤ **字符 n-gram 语义余弦**(跨同义改写,0.7);
-3. **RRF 融合**(Reciprocal Rank Fusion,`k=60`):按「各路名次」而不是「各路分数」合并——分数不可比,名次可比;
-4. **语义精排**:对融合后的头部候选再算一次「RRF 名次分 + 0.8 × 余弦」。只加通道不加精排,语义通道捞回来的同义改写会被字面通道的顺序稀释掉(实测 65.0% → 精排后 70.0%)。
-
-第 ⑤ 路值得单独解释:DSH 的 LLM 服务不提供 embedding 接口,引入本地嵌入模型又会破坏「零运行时依赖」这条铁律。折中方案是把**字符 n-gram 频次当向量维度**做余弦相似度(拉丁词权重 1、中文二元组 1、中文单字 0.4)——它不是语义模型,但足以把「女朋友 / 对象」「医生 / 值夜班」这类**同义改写**捞回来,零依赖、毫秒级、可离线复现。真正的语义模型仍要由上游插件提供 —— 但**上游已经算好的向量可以直接用**:`memory-vector`(`@restregular/dsh-memory`)会把 BGE-M3 向量落在同名 `.vec` 边车里(首行是模型与维度身份头),本插件读出后做余弦邻居扩展,依旧零依赖、零模型、不联网。身份头缺失或模型不一致时整份不采信 —— 拿两个模型的余弦比大小没有意义。
-
-配套评测脚本 `scripts/eval-recall.mjs` 用 40 条中文记忆 + 换说法查询(不是原文子串)跑 before/after:
-
-| 实现 | recall@5 | MRR@5 | 未命中 |
-| --- | --- | --- | --- |
-| 旧分词(整句一个词元) | 0.0% | 0.000 | 40/40 |
-| 新分词(拉丁词 + 中文二元组) | 47.5% | 0.412 | 21/40 |
-| + 宽松 OR 通道 | 47.5% | 0.412 | 21/40 |
-| + 单字覆盖通道 | 62.5% | 0.533 | 15/40 |
-| + 语义通道(不精排) | 65.0% | 0.596 | 14/40 |
-| + 语义精排(当前) | **70.0%** | **0.615** | 12/40 |
-
-剩下 12 条属**零字面重叠**(如「我这个配置跑得动 Docker 吗」对「MacBook Pro 14 寸 M2 Pro 芯片」)或需要真实语义理解(「我室友白天在家睡觉」对「夜班护士」)。字符 n-gram 已经是「自己算」的极限;再往上要么由上游插件把向量算好(见 ⑤ 的 `.vec` 边车通道),要么本插件引入嵌入模型——后者会破坏「零额外依赖」,不做。
-
-**prime 之外的 17 个源共用同一个检索出口 `rankDocHits`**:词元覆盖 / 单字覆盖 / 字符 n-gram 余弦三路候选 → RRF 融合 → 语义精排 → 时效衰减,条目自带上游稠密向量时再补一路邻居扩展。其中 15 个源(`makeTextStore`)在 v0.1.15 补齐了这三路,`palace` 与 `dsh-memory` 当时漏在外面 —— 它们各抄了一份「命中词数 × 长度归一化」打分,v0.1.15 的提升一点没吃到,而评测也只覆盖 prime 与通用源,这条脱节没有任何数字看住。现在两者改走同一出口,同一批 40 条中文 fixture 上:
-
-| 路径 | recall@5(旧打分) | recall@5(当前) | MRR@5(当前) |
-| --- | --- | --- | --- |
-| `makeTextStore`(15 个源) | 47.5% | **70.0%** | 0.625 |
-| `palace`(Markdown) | 47.5% | **70.0%** | 0.594 |
-| `dsh-memory`(JSON) | 47.5% | **70.0%** | 0.625 |
-
-三路的未命中集合完全一致(`m06/m08/m10/m11/m16/m22/m24/m27`),都是零字面重叠。闸门 `npm run test:eval` 对四条路径分别卡 0.65,任何一侧退化都会被单独的数字看住。
-
-## Roadmap
-
-- [x] 主流记忆源 adapter(一次覆盖 18 个插件 + 多库融合)—— v0.1.13;
-- [x] `dsh-auto-memory` adapter(纯 Markdown 单文件 + frontmatter,墓碑/禁用/过期过滤);
-- [x] `dsh-memory-gate` adapter(SQLite `memory/cbdc.sqlite`,表 `claims`):列名落在通用嗅探里,零专用解析即可接上,墓碑态 `tombstoned` 会被过滤;
-- [ ] `dsh-memory-vault` adapter(按需):数据在 `storages/dsh_memory.json` 的 `unit.tables.entries`,与 `@max-null/dsh-memory` 共用 `storages` 目录且同叫 `dsh-memory`,盲接有读到别人库的风险,等真在用的人提需求再做;
-- [ ] ~~`@openviking/dsh-memory-plugin`~~:它没有本地库(远端 HTTP + MCP,凭据在 `~/.openviking/ovcli.conf`),与本插件「只读本地文件、零依赖」的定位正面冲突,**明确不做**;装了 `dsh-mnemon-provider-openviking` 的话已经通过 mnemon 源间接覆盖;
-- [x] IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)—— v0.1.3;
-- [x] 重建质量可观测(每轮 JSONL 日志 + stats)—— v0.1.4;
-- [x] 睡眠巩固 / 联想扩散(聚类 → LLM 抽象 → 联想 → 遗忘)—— v0.1.5;
-- [x] 巩固层交互命令(list / now / edit / forget)—— v0.1.6;
-- [x] 中文检索修复(二元组分词 + 五路 RRF 融合,recall@5 0% → 70.0%)—— v0.1.7/v0.1.8;
-- [x] 时效衰减(半衰期 30 天)+ 跨轮去重(30 分钟窗口)—— v0.1.7;
-- [x] 遗忘真正生效 + 命中落盘批量化 —— v0.1.7;
-- [x] CI(typecheck + 运行时验证 + 召回评测闸门,Node 22/24 矩阵)—— v0.1.7;
-- [x] 语义召回通道(字符 n-gram 余弦 + 精排,62.5% → 70.0%)—— v0.1.8;
-- [x] 遗忘可逆(dormant 双向唤醒 + 命中抬升置信度)—— v0.1.9;
-- [x] 改口覆盖(supersede)+ 联想边半衰期衰减与两跳扩散 + 重复观察强化 —— v0.1.9;
-- [x] 联想扩散修复(生产边权恒为 1 而门槛取 2 导致扩散从不触发)—— v0.1.10;
-- [x] 联想边按簇连边 + 重复观察累加边权 —— v0.1.11;
-- [x] 注入改为追加在批次末尾(旧实现切碎提示词缓存前缀)—— v0.1.12;
-- [x] 召回查询自注入回流修复 + 通用源定时重读 + 日志按天保留 —— v0.1.14;
-- [x] 通用源检索质量对齐 prime(recall@5 47.5% → 70.0%,闸门 0.45 → 0.65)—— v0.1.15;
-- [x] 记忆识海可视化(侧边栏面板:巩固层投影成深空点云,皮层随密度自然浮现)—— v0.1.16,0.1.17 修正槽位注册顺序;
-- [x] 记忆识海双数据源(原始 / 巩固一键切)+ `MemoryStore.list()` 枚举原语 + 原始层连线现算 —— v0.1.19;
-- [x] 记忆识海 3D 模式(同一套 (u,v) 只加一个 z,轨道相机 + 500ms 飞入纵深 + 记住模式与相机角度 + 按帧耗时自动降级)—— v0.1.21;
-- [x] 3D 参数面板(厚度三档 / 闲置自转 / 透视强度,即时生效并落盘)—— v0.1.22;
-- [x] 修 3D 在真实宿主里首帧抛 `ReferenceError: FISSURE is not defined`(渲染器漏 import,静态检查与 2D 截图都发现不了)+ verify 增加「模块导入完整性」守卫 —— v0.1.23;
-- [x] 识海 17 源配色分组(11 类 → 22 类,按色族区分,图例只显示前 7 类、其余合并)—— v0.1.24;
-- [x] 稠密向量通道(读上游插件自己算好的 `.vec` 边车做邻居扩展;不引入模型、不联网、零依赖)—— v0.1.27 补齐路径与阈值;
-- [x] 性能与延迟(识海原始层连线改扁平稀疏余弦,1200 条 8.0s → 0.24s;重建移出 `agent/pre-step` 改下一轮预取;修原始层「先取最老 N 条再挑最新」的双截断)—— v0.1.25;
-- [x] 修 v0.1.25 的注入率回退:预取未命中时降级为当轮阻塞重建(`rebuild.prefetchFallback`),`timeoutMs` 2800 → 8000(实测 p50 6.4s,2800 让全部重建超时),预取 TTL 10 → 30 分钟 + 相似 id 集合的近似命中(Jaccard ≥ 0.2 / 20 分钟内)—— v0.1.26;
-- [x] 修 `rebuild.enabled=false` 的语义(原实现整段跳过,连巩固与检索都不再发生;现只降级为原文注入)、检索 query 过滤工具输出污染(`[tool/...]`/`[event/...]`/`[dsh-...]` 前缀)—— v0.1.26;
-- [x] 巩固层可信度:命中抬升 0.05 → 0.02(原值让 74% 的记忆顶在 0.95 上限)、同前缀簇合并、跨轮语义补边、容量淘汰按 keepScore 而非纯时间 —— v0.1.26;
-- [x] 修巩固层「垄断回忆」:active 条目加相关性门槛(`consolidate.activeMinSimilarity` 0.2,拿真实碎片回放标定)、`priority` 从恒 10 改为按相似度 6–10、底层碎片 / 巩固直取 / 联想扩散**分池配额**(原先一次全局排序会把检索结果整体挤出);`touch` 挪到「真的用上了」之后(原先每轮无差别 touch 整份列表,`dormant` 在生产环境恒为 0);重建 prompt 的字数要求改为跟随 `maxOutputChars`;重建失败降级为原文碎片注入;阻塞补做独立预算 `prefetchFallbackTimeoutMs` 3500;巩固层存储容量淘汰 `consolidate.maxEntries` —— v0.1.27;
-- [x] 修「被掐断的重建被当成完整回忆」:模型流在 abort 之后若**平静结束**(不抛异常),`await streamText(...)` 正常返回就直接走成功路径,`timedOut` 标志蓄好了却没人看 —— 2026-12-01 重启后的首轮就是这样注入了 44 字的半句话,而日志里 `truncated` / `partial` 全空,看起来像「模型正常写完」。翻历史日志,23 次有正文的重建里 7 次(30%)结尾是断句。现在成功路径先看 `timedOut`:够长(≥ 60 字)保留正文并标 `partial: true`,不够长则记 `timeout` 返回空、交给「重建失败降级为原文碎片」—— v0.1.28;
-- [x] 修「近重复不收敛」:改口判定补一条「同一件事的措辞漂移」通道(虚词互换才放行、实词与数字替换一律出局、单侧差异 ≤8 字),并让它与「整句是另一句的一部分」互斥——原先两道闸互补留洞,同一件事的四种说法可以长期并存;新增 `findDuplicatePairs` 在巩固时按 `keepScore` 收敛存量近重复(只标 `superseded`,可 `edit` 翻案);设置页(13 个开关 + 运行统计 + 一键还原)与 README 二次开发反馈入口 —— v0.1.29;
-- [x] 修「设置页装好了却看不见」:两个独立原因,都静默。一是 `dsh.client.inject` 没声明 `ui-settings` / `ui-slots` / `ui-settings-plugins`,宿主就不会声明 `settings.section` 槽,而插件是「等槽出现才注册」—— 槽永不出现,回调永不执行,界面上零报错;二是 `sync-plugin` 只镜像 `ui/` 与 `dist/`,漏掉手写的 `lib/client.js`,于是每次同步后服务端是新的、客户端还是旧的。现在补齐声明、镜像列表加 `lib`、`verify-sea.mjs` 加三条断言盯住声明 —— v0.1.30;
-- [x] 设置页收尾三件事:运行统计改为「本进程 + 落盘累计」合并展示(`readStatsFile` 读 `logs/stats.json`,逐字段取 max,坏数据归零不透传),页面每 15 秒自刷一次(隐藏标签页跳过、表单有未保存改动时不动);去掉「记忆识海 →」入口(识海页本身没打磨好,不该当门面);顶部文案改成口语化的一句请求 + 说清反馈该带复现步骤 —— v0.1.31;
-- [x] 修「运行统计每次重启被擦成 1」:`RebuildLogger` 构造函数从不读回 `stats.json`,`flushStats()` 又拿内存那份整体覆盖 —— 七份日志合计 94 轮,盘上只剩 1。现在构造时用 `readStatsFile` 播种、落盘前用 `mergeStats` 逐字段取 max(两份描述同一段历史,相加会重复计数),并补 `resetStats()` 直接写盘点零(不能走 `flushStats`,否则 max 会把旧值读回来)—— v0.1.32;
-- [x] 修「近重复收敛不掉」:门槛不是原因(实测 containment 0.909–0.955,全在 0.85 之上,降到 0.75 配对数也不变),原因是 `judgeSupersede` 的 `sameFact` 与 `sameTemplate` **互斥** —— 「分两条链路」↔「有两条链路」这种纯虚词互换被判成 `sameTemplate=true / sameFact=false`,既进不了 `findTwin` 又进不了 `findSupersedePairs`,两道闸中间留洞。加第三维 `formVariant`,`findDuplicatePairs` 改判它,实库配对 2 → 3 —— v0.1.32;
-- [x] 修「降级注入是原文堆砌」:同一条记忆的三种说法各占一行、`[lingshu]` 的用户原话与 `[mnemon]` 的整篇文档摘要一起塞进来、最后一行被 `slice` 砍成半句。`buildRawInjectionText` 改为 priority 降序 → `similarity ≥ 0.75` 去重 → 两趟铺设(每类配额 60% 防独占,余量由别类补满)→ 句读截断,句读太靠前则整条丢弃 —— v0.1.32;
-- [x] 修「预取未命中白等 3.7–4.2 秒」:96 轮回放显示 3500ms 预算内 LLM 重建**一次都没完整成功**(成功的 3 次 4194/4323/5005ms),8 次补做里 6 次最终也只是原文碎片 —— 等与不等产出等价。新增 `rebuild.prefetchFallbackMode`(默认 `raw`:0 等待原文直出 + 照常排后台预取;`wait` 旧阻塞行为;`skip` 旧空一轮),移除旧布尔 `prefetchFallback` —— v0.1.32;
-- [x] 修「重建常常失败」:25 轮带计时的日志显示失败的那几次**不是写不完,是还没开口** —— 4186~4194ms 只出 44~97 字,按实测 130~170 字/秒只要 0.6 秒,其余全花在首字之前;而成功的两次是 4323/5005ms 出 558~725 字。新增 `rebuild.ttfbTimeoutMs`(默认 4000),它是 `timeoutMs` 的**子闸**:首字迟迟不来就提前收手,首字到了只撤闸、生成仍受总超时约束(第一版写成两段独立预算,最坏 ttfb+timeout=12s,比改造前更慢,已推翻)。`RebuildDiagnostics` 加 `ttftMs`/`genMs`/`chars`/`timedOutPhase` —— 只记「超时」等于没说,两段的修法相反 —— v0.1.33;
-- [x] 修「84% 的条目会在同一天集体休眠」:旧逻辑「置信度 ≥ `confidenceThreshold` 就永不休眠」,而 339 条 active 里 284 条(83.8%)卡在 0.35、条目又多建于 11 月底,按旧逻辑 12-27~12-31 五天内整库会一起睡着。改为置信度只决定**睡多晚**:窗口 = `dormantDays × (1 + 4×(confidence − confidenceThreshold))`(0.4→30 / 0.65→60 / 0.9→90 天);一次扫描最多睡活跃条数的 10%(至少 4 条,`forgetSleepBudget`)把雪崩摊到多轮;`reinforceMany`/`revise` 现在刷新 `lastRecalledAt`,否则刚被重新确认的老条目仍按 `createdAt` 算年龄、确认了也救不回 —— v0.1.33;
-- [x] 修「遗忘只挂在巩固轮上」:线上 pending 长期卡 27~31 条(门槛 40),巩固一轮都不跑,遗忘扫描跟着停摆 —— 这才是「没有任何条目休眠」的直接原因。新增 `consolidate.pendingMaxAgeMs`(默认 12h:条数不够但积压够久也放行),并把遗忘扫描拆成独立的 `runForgetScan`,调度侧在「不该巩固」时也跑(巩固轮内部已扫,不重复跑,否则两次预算叠加等于限流放宽一倍)—— v0.1.33;
-- [x] 修「置信度全是 0.35」:352 条里 295 条(84%)并列 0.35、彼此毫无分辨力,而 0.35 恰好在遗忘阈值 0.4 之下 —— 「凑两句话的模糊印象」和「四条互相印证的事实」待遇相同。根因是 `calcConfidence(n) = min(0.9, 0.25 + 0.1n)` 只吃碎片数。加证据支撑项:`calcConfidence(n, support?)`,`bonus = 0.25 × (clamp(support,0,1) − 0.3) / 0.7` 钳非负、封顶 0.95,`support` 用 `evidenceSupport`(平均而非最大,取最大会被近乎重复的碎片顶满)。存量条目不自动重算,下次被巩固命中时按新公式更新 —— v0.1.33;
-- [x] 星云持续旋转和三档调速、人脑模拟独立视图，保留原有 3D 点云（v0.1.41）。
-- [ ] 记忆的增改删写入流水线(ADD/UPDATE/DELETE 判定),欢迎提 issue。
-
-## 局限(如实声明)
-
-1. **只增强召回/呈现层**:底层库捕获了什么,重建就基于什么;库缺字段(如没有情绪标注)时,重建不会凭空造出它。
-2. **用户归属依靠观察**。原始记忆库通常没有 IM 用户字段，`auto` 下无主原文可能被率先命中的用户看到。`strict` 依赖已建立的归属索引，无法从空索引自动学习。没有可识别身份时按桌面对话处理。对隐私敏感的多人部署，应分离底层记忆库和插件数据目录。
-3. **用户识别依赖桥接插件约定**:优先解析 `<dsh_im_source>` JSON(senderId/chatId/threadId/botId),兜底常见字段(senderId/userId/openid/fromUser);不同桥接字段不同时用 `user.sourceTagPattern` 覆盖。识别不到用户(桌面会话)时不做隔离。
-4. **幻觉受控但非零**:重建 prompt 明确禁止编造碎片外事实,但 LLM 仍有漂移概率;注入标注记忆依据 id 便于审计。需要强事实的场景可关掉重建(`rebuild.enabled=false`)——那时注入的是检索到的原文碎片,不再经过 LLM 改写。
-5. **token 消耗**:每轮召回命中即产生一次重建调用(通常百级 token),由宿主模型路由计费;巩固只在空闲且碎片达标时发生,每次几十~几百 token。
-6. **日志零成本但非自动诊断**:日志只记录事实(碎片/重建/耗时/跳过原因),不做好坏判定;用户可对比判断,或切换 `inject.strategy=append` 运行时对比。按天日志由 `observability.retainDays`(默认 30 天)兜住磁盘,只删自己命名的 `recall-YYYY-MM-DD.log`。
-7. **非 prime 源的可见性有延迟**:17 个非 prime 源把条目读进内存换检索速度,新写入的记忆最多 `sourceRefreshMs`(默认 60s)后才召回得到;重读失败或读到空时沿用旧快照(宁可旧一点,不要检索突然全空)。prime 是每次实时查库,不受此限。
-8. **巩固层是启发式蒸馏,非底层改写**:聚类基于 2-gram 相似度(可能把近义不同词的两条碎片分到不同簇);LLM 抽象有轻幻觉风险(已在 prompt 禁止编造);dormant 只是召回降权,不会删底层库、也不会在本插件内物理删除。唤醒同样依赖字符相似度——换了说法重新提起旧事时可能唤不醒,此时用 `/recall-rebuild list --all` 找到它再 `edit` 一次即可。
-9. **改口判定是字面启发式,不是逻辑推理**:靠「字符子序列对齐后差异段的形状」判断——只有「等长单槽替换(≤6 字)」才算改口,整句是另一句的一部分(「用户的妈妈住在杭州」→「用户住在杭州」)、整块换掉(「想换工作」→「已经换到新公司了」)都不算。仍然会错的两处:①措辞差别太大时判不出覆盖,两条并存,用 `list` 找到旧的 `forget` 掉即可;②**槽位是否单值需要语义知识**——「喜欢冰美式」和「喜欢手冲咖啡」可以并存(多值槽位),「住在杭州」和「住在成都」不能(单值槽位),字面相似度给不出这个区别,目前会把前者也判成改口。这是已知边界,如实写进评测脚本的「字面不可判定」一栏。
-10. **非 prime 源与 prime 共用同一套融合方法,但底层通道仍不等价**:v0.1.15 起 `makeTextStore` 补齐了词元 / 单字覆盖 / 字符 n-gram 语义三路召回 + RRF 融合 + 语义精排,`palace` 与 `dsh-memory` 随后也并到同一个出口,同一个 40 条中文评测集上三者 `recall@5` 都是 **70.0%**(旧打分 47.5%),与 prime 持平。但结构差别仍在:prime 有 SQLite FTS5/BM25 与倒排索引,其余源是把条目读进内存后线性打分,语料上万条时检索延迟会随条数线性上升(见局限 7 的重读代价)。评测闸门 `npm run test:eval` 对 prime / 通用源 / palace / dsh-memory 四路分别卡 0.65。
-11. **交互命令依赖宿主命令服务**:支持 `/` 命令的界面(桌面/Web UI)都有;无命令服务的组合(如 headless)下命令静默不注册,插件其余功能不受影响。
-12. **巩固层的相关性判定是字面相似度**:`activeMinSimilarity`(默认 0.2)用中文 2-gram Jaccard 判断「这条巩固记忆和当前话题有没有关系」。它对长度差敏感 —— 「用户对芒果过敏,吃芒果会起疹子」与「这次去成都吃芒果要注意什么」只有 **0.087**(过不了门槛),与「我吃芒果好像会起疹子」有 0.278(能过)。所以换了说法、或者话题只是间接相关时,该条记忆会被挡下。这是「宁可少注入也别注入跑题内容」的取向,`activeMinSimilarity=0` 可退回旧的无条件注入。
-13. **识海是可视化,不是分析工具**:它能让你一眼看出「密不密、偏不偏、哪一片在长」,但**不提供**记忆的增删改、不解释某条边为什么存在、不做聚类质量评估。要动记忆用 `/recall-rebuild` 命令;要判断巩固质量用 `test:consolidate` 的标注集评测。另外面板按 `sea.maxNodes`(默认 1200)截断,**超出时按 `keepScore`(置信度 × 命中次数 × 90 天半衰的新鲜度)淘汰分数最低的**——所以它画的是「最值得记住的 1200 条」,不是全量。
-14. **3D 的立体感是视觉线索,不是真实深度**:点的 z 是按皮层/体积规则生成的造型,不是记忆之间的真实距离;3D 里「离得近」不代表语义相近。亮度与尺寸随深度衰减(dist=5 时透视本身只差约 11%,所以立体感主要靠这两条线索),关掉雾效或把视距拉大后画面会明显变平。
-15. **置信度仍以「来源碎片数」为主,只补了一个证据支撑项**:`calcConfidence(n, support?) = min(0.95, min(0.9, 0.25 + 0.1n) + bonus)`,n 是同簇碎片数,`bonus = 0.25 × (clamp(support, 0, 1) − 0.3) / 0.7`(钳到非负,最高 +0.25)。`support` 是簇内碎片与本条陈述的平均相似度(`evidenceSupport`,取平均而非最大 —— 取最大会被一条近乎重复的碎片顶满)。
-  为什么加这一项:旧实现只看碎片数,线上 352 条里 **295 条(84%)并列在 0.35**,彼此完全没有分辨力,而 0.35 恰好卡在 `confidenceThreshold`(0.4)之下 —— 于是「一条只能凑两句话的模糊印象」和「四条互相印证的事实」在遗忘面前待遇相同。加支撑度之后,同一碎片数下证据更一致的那条分更高。
-  仍然**不是**综合评分:碎片数以外的信号(一致性、情绪强度)本插件拿不到,硬凑等于把「猜」写成「知道」。要区分「常被提起」与「只提过一次」依旧靠 `touchCount`(每次召回 +0.02)与重复观察的 `reinforceMany`(+0.1)。存量条目不会自动重算 —— 它们在下一次被巩固命中时按新公式更新。
+先查看原始记录与巩固条目，确认问题出在哪一层。模型可能曲解片段，依靠文字相似度判断改口也可能把两个并存的偏好合并。用 `edit` 修正巩固条目。原始内容需要在来源插件中修正。
 
 ## 开发与验证
 
-```bash
-npm install
-npm run typecheck         # tsc --noEmit
-npm run build             # 编译到 dist/
-npm test                  # build + scripts/verify.mjs(516 条运行时断言)
-npm run test:eval         # 中文召回评测,prime 与通用源的 recall@5 任一低于 0.65 直接失败
-npm run test:consolidate  # 巩固层评测(改口/强化/唤醒/扩散的标注集指标)
-npm run test:sources      # 18 种记忆源适配层冒烟测试(造假数据 + 隔离 HOME,不碰本机真实记忆)
-npm run test:all          # 全部串跑(CI 跑的就是这套)
-npm pack --dry-run        # 检查发布包内容
-```
-
-> `dist/` 是**提交进仓库**的:宿主以 `file:` 链接方式装载本插件时直接读 `dist/`,不构建就没有新代码。改完 `src/` 必须 `npm run build`(或 `npm test`,`test` 会先 build)并连同 `dist/` 一起提交,否则线上跑的还是旧逻辑。`npm pack` / `npm publish` 前有 `prepack` 自动构建。
-
-单独的识海验证:`node scripts/verify-sea.mjs`(**174 条**断言,覆盖几何 / 2D 渲染 / 3D 渲染 / 星云渲染 / 参数面板 / 模块导入完整性 / 宿主接线 / 配置透传 / 原始层连线快路径与逐对余弦的等价性),`node scripts/verify-sources.mjs`(**53 条**,适配层)。
-
-两个联调用的辅助脚本(不随包发布):
+在仓库根目录运行以下命令。示例服务仅监听本机，使用合成数据，无需连接真实记忆库。
 
 ```bash
-node scripts/serve-sea-demo.mjs 8791 1200   # 起一个裸 http 服务,把识海面板挂在合成数据上(端口、节点数可调)
-node scripts/sync-plugin.mjs                # 把 dist/ 与 ui/ 同步到本机 DSH 插件副本,改完不用重装就能在面板里看到
+npm ci
+npm run typecheck
+npm run test:all
+node scripts/serve-sea-demo.mjs 8791 651
 ```
 
-`serve-sea-demo.mjs` 用来在浏览器里单独调面板(不用开整个 GUI);`sync-plugin.mjs` 解决的是「源码改了但面板没变」——DSH 从 `<profile>/node_modules/dsh-recall-rebuild` 加载插件,不同步的话读的还是旧副本。目标目录取 `DSH_PLUGIN_DIR` 或第一个参数,缺省是 Windows 桌面 profile;它连 `package.json` 一起同步,否则副本版本号会一直停在旧版。
+在浏览器打开 `http://127.0.0.1:8791/recall-rebuild/sea/`。可在路径后加 `?view=brain` 查看人脑模拟，或用 `?view=nebula&nebSpeed=2&nebSpin=cw` 查看顺时针双倍速星云。
 
-`scripts/verify.mjs` 覆盖:导出与 Config 默认值、`sanitizeFts`、FTS 命中与 LIKE 兜底、palace(Markdown)与 dsh-memory(JSON)适配器、命名空间隔离、可观测日志、巩固层聚类/遗忘与唤醒、改口覆盖(supersede)与注入判定、联想边半衰期衰减与两跳扩散、重复观察强化与置信度动态化、命令解析、时效衰减、RRF 融合与排序、跨轮去重、字符 n-gram 语义通道与精排、召回查询剔除自身注入(P0 回归)、通用源重读与日志保留、通用源多通道召回、打分长度归一化、未知源显式标注与 `sources` 子命令、预取降级与近似命中、`rebuild.enabled=false` 只关重建、检索 query 的污染过滤、同前缀簇合并与跨轮语义补边、容量淘汰的 `keepScore`。它 import 的是 `dist/`,所以必须先 build。
+| 验证目标 | 命令 |
+| --- | --- |
+| 构建并验证运行时 | `npm test` |
+| 隔离环境中的 18 种记忆源 | `npm run test:sources` |
+| 中文检索和巩固行为 | `npm run test:eval`、`npm run test:consolidate` |
+| 四种视图、路由及参数 | `node scripts/verify-sea.mjs` |
+| 用户隔离、并发、缓存与计数 | `node scripts/verify-lifecycle.mjs` |
+| 检查 npm 包文件 | `npm pack --dry-run` |
 
-`scripts/verify-sea.mjs` 覆盖静态资源与路由、数据端点、几何与投影、四种视图、参数面板和包清单，并验证普通 3D 与人脑模拟的独立性、星云持续旋转、变速、暂停与拾取。
+v0.1.42 在仓库的 40 条中文测试样本中，prime、通用源、palace 和 dsh-memory 的 recall@5 均为 70%。这组结果用于回归测试，实际命中率随语料和提问方式而变。
 
-`scripts/verify-sources.mjs` 单独覆盖适配层:在临时目录里为每种源造出真实格式的假数据(SQLite 建表插行、Markdown front matter、JSON 数组、JSONL),断言**探测**(认得出装了哪些源、不误报)、**逐源打开并检索命中**、**墓碑过滤**(loci 的 `superseded` 不进结果)、**auto 多源 RRF 融合**、以及**未知 id 回退 auto / 空环境优雅降级**。测试期间把 `DSH_HOME`、`USERPROFILE`、`HOME` 全部指向临时目录,不会读到本机真实记忆。
+`ui/` 使用浏览器原生 ES 模块和 Canvas 2D。修改 TypeScript 后需重新构建并提交 `dist/`，供直接从仓库安装的宿主加载。新增数据源时，在 `src/sources/registry.ts` 注册适配器并补充对应测试。
 
-评测闸门可用环境变量放宽/收紧:`EVAL_MIN_RECALL=0.7 npm run test:eval`(默认 0.65,当前实测 70.0%)。
+[更新日志](https://github.com/linkpain/dsh-recall-rebuild/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/linkpain/dsh-recall-rebuild/issues) · [MIT 许可证](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 
-`scripts/eval-consolidate.mjs` 是巩固层的标注集评测。改口覆盖、重复观察、遗忘唤醒、联想扩散这四件事全部建立在字符相似度阈值上,松一格误杀仍为真的记忆,紧一格漏判改口——没有标注集,调阈值等于蒙。它报三个数:
-
-- **改口覆盖 / 重复强化**:30 对人工标注样本上的 P/R/F1(当前改口 F1 96.0%、强化 F1 100.0%)。其中 3 对属于**字面判不出来**的样本(「喜欢冰美式」vs「喜欢手冲咖啡」),单独列出、不参与评分,也不假装解决了;
-- **遗忘可逆 / 联想扩散**:端到端跑一遍(45 天后休眠 → 重新提起 → 唤醒 → 注入;强边一跳/两跳到达、90 天后淡出),用行为断言而不是分数。
-
-## 二次开发与反馈
-
-这个插件的每一层都留了可替换的口子,想改的话不必从零读全部代码:
-
-- **加一种记忆源**:实现 `src/sources/kit.ts` 里的适配器接口(探测 + 打开 + 检索三步),在 `src/sources/registry.ts` 注册一行即可,`auto` 会自动把它融进 RRF;`scripts/verify-sources.mjs` 里有 18 种源的真实格式假数据可以直接抄;
-- **改重建行为**:提示词在 `src/rebuild.ts` 的 `buildRebuildSystem()`,取数三档在 `src/recall.ts` 的 `mergeConsolidated()` 附近;
-- **改面板**:`ui/` 下是零依赖零构建的 ES 模块,`node scripts/serve-sea-demo.mjs 8791 1200` 能独立起一个裸服务调面板,不用开整个 GUI。
-
-**二次开发或者部署时遇到的问题,欢迎到 [GitHub Issues](https://github.com/linkpain/dsh-recall-rebuild/issues) 留言**——贴上报错、日志片段(`~/.dsh/recall-rebuild/logs/`)和你的配置,一般能直接定位。觉得好用也欢迎给个 [star](https://github.com/linkpain/dsh-recall-rebuild),这是这类小插件最实在的鼓励。
-## License
-
-MIT
-
----
+提交问题时请附上 DSH、Node.js 和插件版本、复现步骤及脱敏后的错误信息。请移除令牌、用户标识和私人记忆内容。
 
 ## English Overview
 
-**dsh-recall-rebuild** is an *enhancer* for memory plugins in [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) (DSH). Existing memory plugins such as `dsh-prime-memory` (SQLite), `@max-null/dsh-memory` (JSON) or `dsh-memory-palace` (Markdown) already handle *storage* very well — cross-session capture, distillation and persistence are mature, so install one first. This plugin does **not** duplicate that work; it enhances a single layer: **how memories are recalled** — instead of injecting raw snippets as-is, it has the LLM reconstruct them into contextual recollections, so "remembering" feels natural rather than like quoting a file.
+**dsh-recall-rebuild** adds contextual recall to DeepSeek Harness. It reads existing memory stores through 18 adapters, combines search results, and uses the configured model to consolidate related fragments. The plugin writes its own records separately and leaves the original stores unchanged.
 
-What it does:
-
-- Opens the existing memory store **read-only**, never writes, never touches the capture pipeline; **18 built-in adapters** cover the popular memory plugins, and `auto` opens **every** detected store and fuses them with RRF instead of picking a single winner;
-- Before every model step, retrieves memory fragments and asks the LLM to **reconstruct** them into contextual, emotionally-toned recollection snippets (using only in-fragment facts — no fabrication);
-- **IM ownership** uses an observed index for raw records. Known IM users have separate consolidation queues and recall only their own consolidated entries in auto and strict modes. Unowned raw records remain visible in auto mode. Use separate stores for sensitive data.
-- Injects via `agent/pre-step` with `source.kind='plugin:recall-rebuild'`, so it is never re-captured by the underlying memory plugin; the injection is always **appended at the tail** of the message batch, so the byte-for-byte prompt prefix of consecutive steps stays intact and prompt caching keeps hitting;
-- **Never blocks a conversation**: missing store, missing model route, timeout or rebuild failure all silently skip the step;
-- **Observability** defaults to aggregate statistics. Per-round audit logs and raw fragments require explicit configuration.
-- **Sleep consolidation + associative spreading**: while idle, accumulated fragments are clustered locally, LLM-distilled into stable memories (`stable-fact`/`pattern`/`preference`/`relationship`/`mood`), linked in a spreading-activation graph, and low-confidence long-unused entries decay to `dormant` — recall down-weighting, never deleted, and **reversible**: a dormant entry wakes when later fragments are similar enough, when it gets hit, or when you `edit` it. Link weights decay with a 30-day half-life and spreading goes two hops. When you change your mind ("I live in Hangzhou" → "I live in Chengdu") the new entry **supersedes** the old one — judged by character-subsequence ratio, so a one-slot change is caught where bag-of-words similarity would dilute it. Seeing the same thing again (nearly verbatim) raises the existing entry's confidence instead of creating a near-duplicate;
-- **Manage long-term memories with slash commands**: `/recall-rebuild list [--all]`, `now`, `edit <id> <text>`, `forget <id>`, `sources`, `help` — same isolation rules; silently skipped when the host has no command service;
-- **Zero infra cost**: no GPU/VM — rebuild calls go through the host's existing LLM routing, ~hundreds of tokens per hit; uses only Node's built-in `node:sqlite`.
-
-### Memory Sea
-
-A sidebar panel projects your memories as a deep-space point cloud — dots are memories, lines are associations; the denser the nodes, the brighter the rim, and after a few hundred it grows into the shape of a brain on its own (with a faint dotted scaffold while empty).
-
-- **Two sources, one click apart**: **raw** (draws the underlying store directly — something to look at right after install, edges computed on the fly from character n-gram similarity) and **consolidated** (the stable entries produced by sleep consolidation, five colour-coded types, decayed association edges).
-- **Three views**: **2D** is the front-on brain — easiest to read shape and distribution. **3D** pulls the same points apart along depth into a true volumetric cloud: **nebula** lays the same memories into a density-wave galaxy (four spiral arms, adjustable disc tilt, brighter bulge); it shares no coordinates with the other two, so it cross-fades in instead of morphing, drag to orbit 360° (with inertia), scroll to zoom, double-click or "回正" to reset. The disc does **not** rotate as one rigid body: the baked layer is re-drawn as **32 concentric rings**, each with its own angle (`omegaRel(r) = 0.75·(1−r)` ⇒ the core turns 1.75× faster than the rim, tapering to zero outside), so it reads as a **whirlpool** rather than a photo being spun. That shear is deliberately **bounded** — `SHEAR_MAX = 1.05 rad` on a 78-second sine — because unbounded differential winding shreds the arms into uniform fuzz within a couple of minutes. Optional idle auto-rotation (on by default, counter-clockwise, ↺/↻ in `⚙`) is integrated by `dt`, so the perceived speed is identical at 60/120/144Hz, and the camera never triggers a re-bake (32 clipped `drawImage` calls per frame, ~5.8ms median / 12.4ms p99 at 1400×900). Both share one geometry and palette — the 3D z is added on top of the exact same 2D placement, so switching makes the points **fly into depth** over 500ms instead of hard-cutting. The last mode and camera angle are remembered per browser.
-- **3D parameters** behind the `⚙` toggle: **thickness** (0.42 flat / 0.60 realistic / 0.85 plump), **idle auto-rotate** (off by default; a manual drag turns it off so it never fights your input), **perspective strength** (soft ≈ near-orthographic and stable, strong = obvious near/far size falloff). All apply instantly and persist; the `sea.*` config values are only the factory defaults for a first visit.
-- **Zero-dependency Canvas 2D**, steady 60fps up to ~900 nodes; 3D degrades gracefully by frame time (first fewer edges, then points only), strictly read-only, same-origin iframe with a full trust fence.
-
-![Memory Sea: memories as a deep-space point cloud](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea.png)
-
-![Memory Sea 3D: the same points spread along depth into a volumetric cloud](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-3d.png)
-
-![Memory Sea nebula: a four-armed disc rotating differentially around its centre](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/main/docs/images/memory-sea-nebula.png)
-
-**Who it's for**: DSH desktop-pet / virtual-character / companion users who want the bot to "remember like a person" rather than "quote a file", including characters bridged to QQ/WeChat.
-
-Install (after any supported memory plugin):
+Install it in the same profile as your memory plugin. This example uses the desktop profile. You need DSH 0.1.0-rc.2 or later and Node.js 22.16.0 or later.
 
 ```bash
-dsh plugin --profile <your-profile> add dsh-recall-rebuild
+dsh plugin --profile desktop add dsh-recall-rebuild
 ```
+
+Restart DSH and open **Memory Sea** (记忆识海). Start with raw records, then switch to consolidated memories after the first consolidation run. Use search to highlight entries and select a node to inspect its connections.
+
+[Compare all four views at 5, 80, 260 and 651 memories](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)
+
+| View | What to look for |
+| --- | --- |
+| [2D](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea.png) | Colour identifies memory types. Selecting a point highlights its direct associations. |
+| [3D](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-3d.png) | Rotate the original layout to see depth and follow pulses along existing links. |
+| [Nebula](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-nebula.png) | Star clusters, a core, spiral arms and dust appear as memories accumulate. Adjust direction and speed independently. |
+| [Brain Simulation](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-brain.png) | Short branches grow around individual memories. The shape emerges without a pre-drawn shell. |
+
+Drag the timeline all the way left to start with an empty canvas. Replay follows the creation times of the loaded records. Pulses are visual effects, and spatial proximity alone does not indicate a semantic relationship. The screenshots use synthetic data.
+
+Run `/recall-rebuild sources` to check source detection. In a shared IM deployment, unassigned raw records may be visible in `auto` mode. Use separate stores and plugin data directories for users who require isolation.

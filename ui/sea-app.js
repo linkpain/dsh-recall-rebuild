@@ -424,7 +424,7 @@ let playing = 0;
 /** 只在数据真的变了才把几何算进某个渲染器(3D 建点很贵,回放时别每帧重算)。 */
 function syncData(view) {
   if (seenVersion.get(view) === dataVersion) return;
-  view.setData(lastNodes, lastLinks);
+  view.setData(lastNodes, lastLinks, allNodes.length);
   view.select(selectedId);
   seenVersion.set(view, dataVersion);
 }
@@ -440,7 +440,7 @@ function showCard(node, cx, cy, pinned = false) {
     if (!pinned) cardEl.classList.remove('on');
     return;
   }
-  const degree = allLinks.filter((l) => l.source === node.id || l.target === node.id).length;
+  const degree = lastLinks.filter((l) => l.source === node.id || l.target === node.id).length;
   const statusText = node.status === 'dormant' ? '休眠' : node.status === 'superseded' ? '已被取代' : '活跃';
   cardEl.innerHTML =
     `<div>${escapeHtml(node.content ?? '')}</div>` +
@@ -494,24 +494,27 @@ function renderLegend(nodes) {
 }
 
 function applyTime(cutoff) {
-  const nodes = allNodes.filter((n) => !cutoff || (n.createdAt ?? 0) <= cutoff);
-  const keep = new Set(nodes.map((n) => n.id));
-  const links = allLinks.filter((l) => keep.has(l.source) && keep.has(l.target));
+  const nodes = cutoff < 0 ? [] : allNodes.filter((n) => !cutoff || (n.createdAt ?? 0) <= cutoff);
   // 回放时每帧都会进来,但节点集合只在跨过某条记忆的 createdAt 时才变;
   // 用「条数 + 末位 id」判断是否真的变了(节点已按时间排序)。
   const key = `${nodes.length}|${nodes.length ? nodes[nodes.length - 1].id : ''}`;
   if (key !== lastKey) {
+    const keep = new Set(nodes.map(n => n.id));
+    const links = allLinks.filter(l => keep.has(l.source) && keep.has(l.target));
+    if (selectedId && !keep.has(selectedId)) onSelectNode(null);
     lastKey = key;
     lastNodes = nodes;
     lastLinks = links;
     dataVersion += 1;
     syncData(currentView());
+    const selected = currentView().selected;
+    showCard(selected, null, null, !!selected);
+    renderLegend(nodes);
   }
-  renderLegend(nodes);
-  subEl.textContent = cutoff
+  subEl.textContent = cutoff < 0 ? '0 条记忆 · 起点' : cutoff
     ? `${nodes.length} 条记忆 · 截至 ${fmtDate(cutoff)}`
     : `${nodes.length} 条记忆 · ${allLinks.length} 条联想`;
-  emptyEl.hidden = nodes.length > 0;
+  emptyEl.hidden = allNodes.length > 0;
 }
 
 function paintSwitch() {
@@ -599,15 +602,14 @@ qEl.addEventListener('input', () => {
 timeEl.addEventListener('input', () => {
   stopPlay();
   const ratio = Number(timeEl.value) / 1000;
-  if (ratio >= 0.999) {
-    timeLabelEl.textContent = '全部';
-    applyTime(0);
-    return;
-  }
-  const cutoff = minT + (maxT - minT) * ratio;
-  timeLabelEl.textContent = fmtDate(cutoff);
-  applyTime(cutoff);
+  seek(ratio);
 });
+
+function seek(ratio) {
+  const cutoff = ratio === 0 ? -1 : ratio >= 1 ? 0 : minT + (maxT - minT) * ratio;
+  timeLabelEl.textContent = cutoff < 0 ? '起点' : cutoff ? fmtDate(cutoff) : '全部';
+  applyTime(cutoff);
+}
 
 function stopPlay() {
   if (playing) cancelAnimationFrame(playing);
@@ -624,12 +626,15 @@ playEl.addEventListener('click', () => {
   playEl.textContent = '⏸ 暂停';
   const start = performance.now();
   const duration = 9000;
+  timeEl.value = '0';
+  seek(0);
   const step = () => {
-    const t = Math.min(1, (performance.now() - start) / duration);
-    timeEl.value = String(Math.round(t * 1000));
-    const cutoff = minT + (maxT - minT) * t;
-    timeLabelEl.textContent = t >= 1 ? '全部' : fmtDate(cutoff);
-    applyTime(t >= 1 ? 0 : cutoff);
+    // 给空白起点和最初几条记忆留出观察时间。只调整播放速度，仍按原始时间筛选。
+    const elapsed = performance.now() - start;
+    const t = Math.min(1, Math.max(0, (elapsed - 300) / (duration - 300))) ** 2;
+    const progress = Math.floor(t * 1000);
+    timeEl.value = String(progress);
+    seek(progress / 1000);
     if (t < 1) playing = requestAnimationFrame(step);
     else stopPlay();
   };

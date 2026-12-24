@@ -430,9 +430,27 @@ check('setFissure 用的是 core 的 FISSURE 常量', /FISSURE/.test(view3dSrc) 
     view.setData(items.slice(0, count), []);
     calls.length = 0;
     view._buildStatic();
-    return calls.filter(k => k === 'arc').length === count && calls.includes('setLineDash');
+    return calls.filter(k => k === 'arc').length === count && !calls.includes('setLineDash') && !calls.includes('stroke');
   };
-  check('原版 3D 少量记忆保留虚线轮廓', sparse(0) && sparse(5));
+  check('3D 空白与稀疏阶段仅绘制真实记忆', sparse(0) && sparse(5));
+  const { SeaView } = await import('../ui/sea-view.js');
+  const plane = Object.assign(Object.create(SeaView.prototype), {
+    w: 1280, h: 800, dpr: 1, nodes: [], staticLayer: view.staticLayer,
+  });
+  const replay = renderer => {
+    renderer.setData(items.slice(0, 32), [], items.length);
+    const positions = renderer.nodes.map(n => [n.u, n.v, n.z3 ?? n.z].join());
+    const noExtra = !renderer.links.length;
+    renderer.setData(items, links, items.length);
+    return noExtra && renderer.links.length === 1 &&
+      positions.every((p, i) => p === [renderer.nodes[i].u, renderer.nodes[i].v,
+        renderer.nodes[i].z3 ?? renderer.nodes[i].z].join());
+  };
+  check('2D 与 3D 回放不重排旧点、不补边', replay(plane) && replay(view));
+  plane.setData([], []);
+  calls.length = 0;
+  plane._buildStatic();
+  check('2D 零记忆不画框架或星点', !calls.includes('arc') && !calls.includes('stroke'));
   check('原版 3D 无人脑模拟分支', !view._drawSurface && !view.setSimulation && !view3dSrc.includes('brainSurface'));
   view.setData(items, links);
   check('3D 只使用真实记忆及有效联想', view.nodes.length === 651 && view.links.length === 1);
@@ -470,7 +488,16 @@ check('setFissure 用的是 core 的 FISSURE 常量', /FISSURE/.test(view3dSrc) 
   const brain = Object.create(SeaViewBrain.prototype);
   Object.assign(brain, { w: 1280, h: 800, opts: {}, nodes: [], depth: 0.6, morph: 1, fissure: core3d.FISSURE });
   brain.resetCamera();
+  brain.setData(items.slice(0, 5), []);
+  const seed = JSON.stringify(brain.nodes[0].position);
+  Object.assign(brain, { staticLayer: view.staticLayer, stars: [], dpr: 1, lodLevel: 0 });
+  calls.length = 0;
+  brain._buildStatic();
+  check('人脑模拟只有 5 颗真实记忆时不绘制外壳和树突',
+    !calls.includes('stroke') && calls.filter(k => k === 'arc').length === 5 &&
+    brain.nodes.every(n => !n.branches));
   brain.setData(items, links);
+  check('人脑模拟增长后保留原三维坐标', seed === JSON.stringify(brain.nodes[0].position));
   brain.select(picked.id);
   const originalCam = JSON.stringify(view.cameraState());
   brain.setCamera(0.4, 0.2);
@@ -588,7 +615,12 @@ check('core 有密度波参数 GALAXY_ARMS', /GALAXY_ARMS\s*=/.test(coreSrc) && 
     return Number.isFinite(pt.x + pt.y) && pt.opacity >= 0 && pt.opacity <= 1;
   }));
   const items = Array.from({ length: 651 }, (_, i) => ({ id: 'star' + i, type: 'pattern' }));
+  view.setData(items.slice(0, 5), []);
+  check('星云五条记忆时没有星核、星盘和装饰粒子', !view.sky && !view.clusters && !view.core && !view.disk && !view.flow);
+  view.setData(items.slice(0, 80), []);
+  check('星云先有局部星团再有旋臂', view.clusters > 0 && !view.disk && !view.flow);
   view.setData(items, []);
+  check('星云大样本恢复完整星盘与星尘', view.core === 1 && view.disk === 1 && view.flow === 1);
   view._syncNodes();
   const star = view.nodes[27];
   check('星云投影可拾取', view._hit(star.x, star.y)?.id === star.id);
@@ -598,7 +630,7 @@ check('core 有密度波参数 GALAXY_ARMS', /GALAXY_ARMS\s*=/.test(coreSrc) && 
   check('星云重排后选中同一颗星且位置不漂移', view.selected?.id === star.id &&
     view.selected !== star && view.selected.x === star.x && view.selected.y === star.y);
   view.setData([], []);
-  check('星云移除选中记忆后不留旧的联想', view.selected === null);
+  check('星云移除选中记忆后不留旧的联想', view.selected === null && !view.sky && !view.core && !view.disk && !view.flow);
 }
 // 自转开关:星云要能关、默认开,而且不能和 3D 共用一份状态(星云没有厚度/透视)。
 check('星云闲置自转可关且默认开',

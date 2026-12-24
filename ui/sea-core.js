@@ -5,7 +5,7 @@
  *   1. 大脑轮廓长什么样(矢状面控制点 → Catmull-Rom 闭合曲线);
  *   2. 一个点是否在轮廓内、离轮廓多远;
  *   3. 每条记忆放在哪(由 id 哈希决定的确定性坐标,刷新不重排);
- *   4. 数量 → 尺寸/亮度/连线阈值/框架透明度 的映射表。
+ *   4. 按可见记忆数量和整段回放规模计算节点大小与皮层配额。
  */
 
 /** 矢状面大脑轮廓控制点(归一化 0..1,左侧为额叶,右下为小脑)。 */
@@ -154,21 +154,18 @@ export function rngFrom(seed) {
   };
 }
 
-/** 数量 → 视觉参数。越密:点越小越暗、连线越短、框架越淡。 */
-export function nodeMetrics(count) {
+/** 回放期间使用整段记忆的皮层配额，新增记忆不会改变已有节点的采样结果。 */
+export function nodeMetrics(count, total = count) {
   const n = Math.max(0, count);
   const size = n <= 40 ? 62 : n <= 150 ? 46 : n <= 400 ? 36 : 27;
-  const bright = n <= 40 ? 1 : n <= 150 ? 0.86 : n <= 400 ? 0.7 : 0.55;
-  const linkThreshold = n <= 120 ? 118 : n <= 300 ? 86 : 62;
-  const frameAlpha = 0.17 * Math.max(0, 1 - n / 140);
   /**
    * 皮层配额:多少比例的节点被"钉"在轮廓附近。
    * 这是全篇最关键的参数 —— 大脑轮廓不靠任何壳,只靠这圈点自己描出来;
    * 配额太低就散成一团云,太高就只剩一个空心圆环(900 条时的样子)。
    */
-  const rimRatio = Math.min(0.62, 0.18 + n / 1500);
+  const rimRatio = Math.min(0.62, 0.18 + Math.max(n, total) / 1500);
   const labelBudget = n <= 12 ? n : 8;
-  return { size, bright, linkThreshold, frameAlpha, rimRatio, labelBudget };
+  return { size, rimRatio, labelBudget };
 }
 
 /**

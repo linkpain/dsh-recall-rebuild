@@ -3,7 +3,8 @@
  * 核球和记忆星在屏幕空间独立投影。只有记忆星参与拾取和联想展示。
  */
 import { galaxyOrbit, galaxyTheta0, placeGalaxy, hashId, rngFrom } from './sea-core.js';
-import { TYPE_COLOR } from './sea-view.js';
+import { memoryColor } from './sea-view.js';
+import { connect, growth } from './sea-growth.js';
 
 /** 拖动灵敏度(弧度/像素)。 */
 const DRAG_SENS = 0.0055;
@@ -35,7 +36,7 @@ export const NEBULA_FADE_MS = 480;
  * 已经开着的老标签页会一直跑内存里那份旧代码。用户报「还是顺时针」时,第一件事不是改代码,
  * 而是让这行字出现 —— 没这行字 = 跑的是旧模块,先硬刷。
  * 改渲染行为就换一次这个字符串。 */
-export const NEBULA_BUILD = 'neb-orbit-0.1.41';
+export const NEBULA_BUILD = 'neb-growth-0.1.42';
 
 const TAU = Math.PI * 2;
 // 旋臂是稳定的密度图案。恒星和尘埃有各自的轨道，长期运行也不会把纹理缠紧。
@@ -224,6 +225,11 @@ export class SeaViewNebula {
       makeTintSprite(64, [71, 248, 240]), makeTintSprite(64, [153, 124, 255]),
     ];
     this.stars = makeStars(1500);
+    this.sky = 0;
+    this.core = 0;
+    this.disk = 0;
+    this.flow = 0;
+    this.clusters = 0;
 
     this.nodes = [];
     this.links = [];
@@ -286,41 +292,36 @@ export class SeaViewNebula {
   /* ───────────────────────── 数据 ───────────────────────── */
 
   setData(nodes, links) {
-    const now = performance.now();
-    const prev = new Map(this.nodes.map((n) => [n.id, n]));
+    // 先长出贴近真实记忆的星团，随后点亮核球、旋臂和流动尘埃。
+    const count = nodes.length;
+    const sky = Math.round(growth(count, 35, 520) * 32) / 32;
+    if (this.sky !== sky) this.lastProjection = null;
+    this.sky = sky;
+    this.core = growth(count, 55, 340);
+    this.disk = growth(count, 110, 650);
+    this.flow = growth(count, 175, 650);
+    this.clusters = growth(count, 16, 135) * (1 - this.disk);
     const placed = nodes.map((n) => {
       const p = placeGalaxy(n.id);
       const rand = rngFrom(hashId('spiral:' + n.id));
-      const old = prev.get(n.id);
       const r = p.kind === 'bulge' ? p.r : 0.15 + 0.84 * Math.sqrt(rand());
       const arm = Math.floor(rand() * 4);
       const theta = p.kind === 'bulge' ? p.theta : armAngle(r, arm) + normal(rand) * 0.29;
-      const heat = clamp((Number(n.confidence) || 0.5) * 0.75 + Math.log1p(n.touchCount || 0) * 0.09, 0, 1);
+      const heat = clamp(Number(n.confidence ?? 0.5) * 0.75 + Math.log1p(n.touchCount || 0) * 0.09, 0, 1);
       return {
         ...n,
         r, theta, arm, heat,
         phase: rand() * TAU,
-        color: 'rgb(' + (TYPE_COLOR[n.type] ?? [213, 228, 255]).join(',') + ')',
+        color: memoryColor(n.type),
         gz: p.kind === 'bulge' ? normal(rand) * 0.075 : p.z + normal(rand) * 0.018,
         bulge: p.kind === 'bulge',
-        birth: old?.birth ?? (prev.size ? now : -1),
         x: 0,
         y: 0,
         scale: 1,
         alpha: 1,
       };
     });
-    const byId = new Map(placed.map((n) => [n.id, n]));
-    const edges = [];
-    for (const e of links) {
-      const a = byId.get(e.source);
-      const b = byId.get(e.target);
-      if (a && b) edges.push({ a, b, w: clamp(e.weight ?? 0.5, 0.15, 1) });
-    }
-    this.nodes = placed;
-    this.links = edges;
-    this.hovered = null;
-    this.selected = byId.get(this.selected?.id) ?? null;
+    connect(this, placed, links);
     return this;
   }
 
@@ -561,8 +562,8 @@ export class SeaViewNebula {
     const pulse = Math.sin(this.lightTime * TAU / 8.5);
     const radii = [0.38, 0.18, 0.082, 0.033];
     for (const r of radii) {
-      const size = r * sc * (1 + 0.045 * pulse);
-      g.globalAlpha = (r > 0.3 ? 0.32 : 0.66) * (1 + 0.08 * pulse);
+      const size = r * sc * (0.38 + 0.62 * this.core) * (1 + 0.045 * pulse);
+      g.globalAlpha = this.core * (r > 0.3 ? 0.32 : 0.66) * (1 + 0.08 * pulse);
       g.drawImage(r < 0.04 ? this.glow : this.halo, -size, -size, size * 2, size * 2);
     }
     g.restore();
@@ -588,7 +589,8 @@ export class SeaViewNebula {
     g.save();
     g.globalCompositeOperation = 'lighter';
     g.fillStyle = '#cfe0ff';
-    for (const s of this.stars) {
+    for (let i = 0; i < Math.floor(this.stars.length * this.sky); i++) {
+      const s = this.stars[i];
       const px = w / 2 + (s.x * Math.cos(spin) - s.z * Math.sin(spin)) * sc;
       const py = h / 2 + (s.y * 0.79 + s.z * 0.25 * Math.sin(spin)) * sc;
       if (px < -8 || px > w + 8 || py < -8 || py > h + 8) continue;
@@ -646,8 +648,8 @@ export class SeaViewNebula {
         this.tiltVel = 0;
       }
     }
-    // 盘面纹理与节点、窗口和相机无关，首次进入星云时生成。
-    if (this.dirty) this._buildStatic();
+    // 小数据无需生成整张星盘。达到可见阈值后只烘焙一次，回放复用纹理。
+    if (this.dirty && this.disk > 0.004) this._buildStatic();
 
     const g = this.ctx;
     const w = this.w;
@@ -661,9 +663,9 @@ export class SeaViewNebula {
       this.lastProjection = this.yaw;
     }
     g.drawImage(this.backdrop, 0, 0, w, h);
-    this._drawDisk(g);
-    this._drawCore(g);
-    this._drawFlow(g);
+    if (this.disk > 0.004) this._drawDisk(g);
+    if (this.core) this._drawCore(g);
+    if (this.flow) this._drawFlow(g);
     this._syncNodes();
     this._drawNodes(g, now);
 
@@ -671,7 +673,9 @@ export class SeaViewNebula {
     // 整片星空「活着」的感觉几乎全来自这几十颗,成本却只有几十次 drawImage。
     g.save();
     g.globalCompositeOperation = 'lighter';
-    for (const s of this._twinkles()) {
+    const lights = this.flow ? this._twinkles() : [];
+    for (let i = 0; i < Math.floor(lights.length * this.flow); i++) {
+      const s = lights[i];
       const p = this._project(s.r, s.theta + this.orbit * (0.82 + 2.4 * (1 - s.r) ** 2), s.z);
       const a = 0.09 + 0.67 * (0.5 + 0.5 * Math.sin(t * s.sp + s.ph)) ** 3;
       const size = Math.max(2, s.size * (0.7 + 0.5 * p.t));
@@ -700,6 +704,7 @@ export class SeaViewNebula {
     // 在盘面内旋转，投影后的椭圆长轴和相机保持稳定。
     g.rotate(this.orbit);
     g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = this.disk;
     g.drawImage(this.staticLayer, -R, -R, R * 2, R * 2);
     g.restore();
   }
@@ -740,7 +745,7 @@ export class SeaViewNebula {
     g.globalCompositeOperation = 'lighter';
     g.lineCap = 'round';
     const colors = ['#a4dbff', '#ccc5ff', '#fff3e5'];
-    for (let i = 0; i < particles.length; i++) {
+    for (let i = 0; i < Math.floor(particles.length * this.flow); i++) {
       const star = particles[i];
       const a = this._dustPoint(star, this.orbit);
       if (a.opacity < 0.01) continue;
@@ -769,9 +774,26 @@ export class SeaViewNebula {
     g.save();
     g.globalCompositeOperation = 'lighter';
     const densityScale = clamp(Math.sqrt(650 / Math.max(1, this.nodes.length)), 0.63, 1.14);
+    const sc = this._scale() * DIST_DEFAULT / this.dist;
     for (const n of this.nodes) {
-      const muted = n.status === 'dormant' || n.status === 'superseded';
-      const born = n.birth < 0 ? 0 : clamp(1 - (now - n.birth) / 1800, 0, 1);
+      const muted = n.muted;
+      const born = muted || n.birth < 0 ? 0 : clamp(1 - (now - n.birth) / 1200, 0, 1);
+      if (this.clusters && !muted) {
+        const r = sc * (0.044 + 0.04 * n.heat);
+        g.globalAlpha = this.clusters * n.alpha * 0.27;
+        g.drawImage(this.stellarGlows[n.bulge ? 1 : 0], n.x - r, n.y - r, 2 * r, 2 * r);
+        // 沿同一轨道投影星团内的细小星尘，不能拾取。
+        const theta = this._nodeTheta(n);
+        g.fillStyle = '#acd8ff';
+        for (let i = 0; i < 6; i++) {
+          const angle = i * 2.4 + n.phase;
+          const dr = (i + 1) * 0.006;
+          const p = this._project(Math.max(0, n.r + dr * Math.cos(angle)),
+            theta + dr * Math.sin(angle) / Math.max(0.1, n.r), n.gz);
+          g.globalAlpha = this.clusters * n.alpha * (0.79 - i * 0.1);
+          g.fillRect(p.x, p.y, 1, 1);
+        }
+      }
       const strength = (0.55 + n.heat * 0.83) * densityScale * n.scale;
       const base = (11 + 9 * n.heat + 20 * born) * strength;
       const tint = born > 0 ? 2 : n.bulge || n.heat > 0.79 ? 1 : n.phase > 4.8 ? 3 : 0;
