@@ -81,6 +81,7 @@ export async function apply(ctx, rawConfig) {
         enabled: config.observability.logEnabled,
         statsEnabled: config.observability.statsEnabled,
         includeFragments: config.observability.includeFragments,
+        previewText: config.observability.previewText,
         retainDays: config.observability.retainDays,
         logger,
     });
@@ -132,8 +133,7 @@ export async function apply(ctx, rawConfig) {
             config: () => config,
             baseConfig: () => rawConfig,
             stats: () => obsLog.snapshot(),
-            // 设置页那 8 个格子要的是「一共跑了多少轮」,不是「这次进程跑了多少」——
-            // 后者每次重启归零,用户看到的是全 0。
+            lastRecall: () => obsLog.lastRecall(),
             persistedStats: () => obsLog.persistedStats(),
         },
         logger,

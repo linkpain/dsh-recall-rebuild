@@ -111,6 +111,7 @@ export interface SettingsWebOptions {
     baseConfig?: () => RecallRebuildConfig;
     /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
     stats?: () => object;
+    lastRecall?: () => import('./observability.js').RecallDetail | null;
     /**
      * 落盘的跨进程累计统计(读 stats.json)。
      *

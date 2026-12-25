@@ -1,4 +1,6 @@
 export interface MemoryRecord {
+    /** 适配器的稳定名称，不含用户目录。 */
+    source?: string;
     id: string;
     content: string;
     type: string;

@@ -385,6 +385,7 @@ export interface SettingsWebOptions {
   baseConfig?: () => RecallRebuildConfig;
   /** 运行统计快照(直接给设置页看)。用 object 而不是 Record:Stats 是接口,没有索引签名。 */
   stats?: () => object;
+  lastRecall?: () => import('./observability.js').RecallDetail | null;
   /**
    * 落盘的跨进程累计统计(读 stats.json)。
    *
@@ -498,6 +499,20 @@ function mountRoutes(
       // 设置页数据:字段清单 + 当前生效值 + 覆盖层里存的值 + 运行统计
       if (rel === '/settings/data' && opts.settings) {
         writeJson(res, req.method === 'HEAD', settingsPayload(opts.settings));
+        return;
+      }
+
+      // 正文不随统计轮询返回。即使配置了远程可信主机，详情仍只允许本机同源读取。
+      if (rel === '/settings/recall' && opts.settings) {
+        const host = parseAuthority(header(req.headers ?? {}, 'host') ?? '');
+        const peer = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '');
+        const site = header(req.headers ?? {}, 'sec-fetch-site');
+        if (!host || !isLoopbackHostname(host.hostname) || !isLoopbackHostname(peer) ||
+            (site && site !== 'same-origin') || header(req.headers ?? {}, 'x-recall-preview') !== '1') {
+          writeError(res, 403, '仅限本机设置页查看');
+          return;
+        }
+        writeJson(res, req.method === 'HEAD', opts.settings.lastRecall?.() ?? null);
         return;
       }
 

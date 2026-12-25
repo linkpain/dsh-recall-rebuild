@@ -15,6 +15,8 @@ import * as path from 'node:path';
 const require = createRequire(import.meta.url);
 
 export interface MemoryRecord {
+  /** 适配器的稳定名称，不含用户目录。 */
+  source?: string;
   id: string;
   content: string;
   type: string;
@@ -169,6 +171,37 @@ export function tokenizeQuery(query: string): string[] {
     if (!LATIN_STOP.has(run)) push(run);
   }
   return out;
+}
+
+// 仅用于扩展词元通道，不改写用户问题、FTS 严格匹配和发给模型的原文。
+// 用完整短语触发，限制扩词数及总权重，避免一组别称压过直接命中。
+const RELATED_TERMS: readonly string[][] = [
+  ['小狗', '狗狗', '幼犬', '犬', '宠物狗'],
+  ['猫咪', '小猫', '猫猫', '猫'],
+  ['我妈', '妈妈', '母亲', '老妈'], ['我爸', '爸爸', '父亲', '老爸'],
+  ['我对象', '伴侣', '女朋友', '男朋友', '爱人'],
+  ['脖子', '颈椎', '颈部'], ['失眠', '睡不着', '睡眠', '入睡', '睡前'],
+  ['宽带', '网络', '上网', '网速', '断网'],
+  ['晨跑', '跑步', '慢跑'], ['开会', '会议', '同步会', '例会', '周会'],
+  ['上班路上', '通勤', '早高峰', '晚高峰', '堵车', '开车上班'],
+  ['气温下降', '天冷', '降温', '冬天', '寒冷'],
+  ['找工作', '求职', '投简历', '面试', '跳槽', '换工作'],
+  ['笔记本电脑', '电脑配置', '主机配置', '电脑', '笔记本'],
+  ['搬家', '搬进', '新家', '搬到'], ['买房', '购房', '首付', '房贷'],
+  ['订餐', '外卖', '点餐'], ['生日', '出生日期', '出生年月'],
+  ['单车', '自行车', '骑车'], ['航班', '飞机', '机票'],
+];
+
+function relatedTerms(query: string): string[] {
+  const terms = new Set<string>();
+  for (const group of RELATED_TERMS) {
+    if (!group.some(term => term.length > 1 && query.includes(term))) continue;
+    for (const term of group) {
+      if (!query.includes(term)) terms.add(term);
+      if (terms.size >= 8) return [...terms];
+    }
+  }
+  return [...terms];
 }
 
 /**
@@ -451,12 +484,14 @@ export function rerankBySemantic(
   if (list.length <= 1) return [...list];
   const qv = buildCharNgramVector(query);
   if (qv.size === 0) return [...list];
+  const related = relatedTerms(query);
   const head = list.slice(0, SEMANTIC_RERANK_POOL);
   const tail = list.slice(SEMANTIC_RERANK_POOL);
   const scored = head.map((rec, i) => ({
     rec,
     score:
       1 / (RRF_K + i + 1) +
+      (related.some(term => rec.content.includes(term) || rec.sceneName.includes(term)) ? 0.04 : 0) +
       alpha *
         cosineSimilarity(
           qv,
@@ -552,6 +587,7 @@ export function rankDocHits(
 ): MemoryRecord[] {
   const words = tokenizeQuery(query);
   if (words.length === 0) return [];
+  const related = relatedTerms(query);
   const toRec = (p: RankItem): MemoryRecord => ({
     id: p.id,
     content: p.content,
@@ -578,6 +614,7 @@ export function rankDocHits(
       if (p.body.includes(w)) hits += 1;
       if (p.hints.includes(w)) hits += 1.5;
     }
+    if (related.some(term => p.body.includes(term) || p.hints.includes(term))) hits += 0.8;
     if (hits <= 0) continue;
     const score = hits * lengthFactor(p.body.length);
     noteScore(p.id, score);
@@ -773,9 +810,11 @@ export function openPrimeMemoryStore(dataDir: string, logger: LoggerLike): Memor
       try {
         const words = tokenizeQuery(query).slice(0, MAX_LIKE_WORDS);
         if (words.length === 0) return [];
-        const likeOrs = words.map(() => `content LIKE ? OR type LIKE ? OR scene_name LIKE ?`).join(' OR ');
+        const related = relatedTerms(query);
+        const lookup = [...words, ...related];
+        const likeOrs = lookup.map(() => `content LIKE ? OR type LIKE ? OR scene_name LIKE ?`).join(' OR ');
         const params: string[] = [];
-        for (const w of words) {
+        for (const w of lookup) {
           const like = `%${w.replace(/[%_]/g, ' ')}%`;
           params.push(like, like, like);
         }
@@ -793,6 +832,7 @@ export function openPrimeMemoryStore(dataDir: string, logger: LoggerLike): Memor
           const hay = `${normBody(rec.content)} ${normBody(rec.type)} ${normBody(rec.sceneName)}`;
           let hits = 0;
           for (const w of words) if (hay.includes(w)) hits += 1;
+          if (related.some(term => hay.includes(term))) hits += 0.8;
           return { rec, hits };
         });
         // 命中数按正文长度归一化后再排:长文不白拿「顺带提到」的红利

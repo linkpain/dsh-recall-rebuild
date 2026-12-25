@@ -9,6 +9,7 @@
  */
 
 const GROUP_TITLE = {
+  'group-preview': key => key === 'observability.previewText',
   'group-rebuild': (key) => key.startsWith('rebuild.') || key.startsWith('inject.'),
   'group-consolidate': (key) => key.startsWith('consolidate.'),
   'group-sea': (key) => key.startsWith('sea.'),
@@ -290,7 +291,86 @@ async function fetchData() {
   return res.json();
 }
 
+const RECALL_MODE = {
+  prefetch: '复用重建结果', inline: '当轮重建', 'raw-prefetch': '原文注入 · 后台重建',
+  raw: '原文注入 · 重建已关', fallback: '重建失败 · 回退原文', none: '未注入',
+};
+const CACHE_STATE = { hit: '缓存命中', miss: '缓存未命中', off: '缓存已关', unused: '未查缓存' };
+
+function renderRecall(data) {
+  const box = $('recall');
+  box.replaceChildren();
+  if (!data) {
+    box.append(el('div', {class:'empty', text:'本次启动后还没有回忆记录。发一条消息后再来查看。'}));
+    return;
+  }
+  const generated = data.mode === 'prefetch' || data.mode === 'inline';
+  const used = data.candidates.filter(row => row.supplied).length;
+  const top = el('div', { class: 'recall-summary' });
+  top.append(el('b', {text: RECALL_MODE[data.mode]}),
+    el('span', {class: 'cache ' + data.cache, text: CACHE_STATE[data.cache]}),
+    el('span', {text: '第 ' + data.round + ' 轮 · ' + new Date(data.ts).toLocaleTimeString() + ' · ' + data.latencyMs + ' ms'}));
+  box.append(top);
+  const section = (title, text) => {
+    const part = el('div', {class:'recall-part'});
+    part.append(el('b', {text:title}));
+    if (text) part.append(el('div', {class:'recall-body', text}));
+    box.append(part);
+    return part;
+  };
+  if (data.query) section('检索问题', data.query);
+  if (data.candidates.length) {
+    const role = generated ? '提供给重建模型' : '写入原文';
+    const group = section('检索来源 · ' + data.candidates.length + ' 条候选，' + used + ' 条' + role);
+    const list = el('details');
+    const sources = new Map();
+    for (const item of data.candidates) sources.set(item.source, (sources.get(item.source) || 0) + 1);
+    list.append(el('summary', {text:[...sources].map(([name,n]) => name + ' × ' + n).join('　')}));
+    for (const item of data.candidates) {
+      const line = el('div', {class:'recall-line'});
+      line.append(el('span', {class:item.supplied ? 'used' : '', text:item.supplied ? role : '仅候选'}),
+        el('span', {text:item.source + (item.text ? ' · ' + item.text : '')}));
+      list.append(line);
+    }
+    group.append(list);
+  }
+  const flags = [data.truncated && '已截断', data.partial && '超时保留片段'].filter(Boolean);
+  if (data.result) section((generated ? '重建结果' : '本轮注入的原文') +
+    (flags.length ? ' · ' + flags.join(' · ') : ''), data.result);
+  if (data.reason) section(data.reason);
+  if (data.preview !== 'visible') {
+    box.append(el('div', {class:'recall-note', text:data.preview === 'private'
+      ? 'IM 对话已隐藏问题和记忆正文。'
+      : '正文默认隐藏。开启下方「预览回忆正文」并重启后，可查看最近一轮桌面回忆。'}));
+  }
+}
+
+let readingRecall = false;
+async function refreshRecall() {
+  if (readingRecall || document.hidden) return;
+  readingRecall = true;
+  $('refreshRecall').disabled = true;
+  try {
+    const res = await fetch('./recall', {cache:'no-store', headers:{'X-Recall-Preview':'1'}});
+    if (!res.ok) throw Error(String(res.status));
+    const data = await res.json();
+    if (!document.hidden) renderRecall(data);
+  } catch (err) {
+    $('recall').replaceChildren(el('div', {class:'empty',text:err.message === '403'
+      ? '回忆详情仅在本机 DSH 设置页提供。' : '暂时无法读取回忆详情，请刷新重试。'}));
+  } finally {
+    $('refreshRecall').disabled = false;
+    readingRecall = false;
+  }
+}
+$('refreshRecall').addEventListener('click', () => void refreshRecall());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) $('recall').replaceChildren();
+  else void refreshRecall();
+});
+
 async function load() {
+  void refreshRecall();
   const data = await fetchData();
   renderStats(data.stats || {}, data.persistedStats || null);
   renderFields(data.fields || []);
@@ -310,6 +390,7 @@ async function refreshStats() {
   try {
     const data = await fetchData();
     if (!dirty) renderStats(data.stats || {}, data.persistedStats || null);
+    if (!$('recall').querySelector('details[open]')) void refreshRecall();
   } catch {
     /* 统计刷新失败什么都不做:表单还在,不该弹错 */
   }
@@ -338,7 +419,7 @@ window.addEventListener('beforeunload', (e) => {
 
 load().then(startStatsTimer).catch((err) => {
   setMsg('读取设置失败:' + err.message, 'err');
-  for (const id of ['group-rebuild', 'group-consolidate', 'group-sea']) {
+  for (const id of Object.keys(GROUP_TITLE)) {
     const host = $(id);
     if (host) {
       host.textContent = '';

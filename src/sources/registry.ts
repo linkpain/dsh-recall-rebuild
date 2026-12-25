@@ -266,6 +266,12 @@ export function detectSources(ctx: SourceContext): SourceSpec[] {
   });
 }
 
+// 在多源融合前标注来源。store.label 可能是用户的绝对路径，不在详情页暴露。
+function withOrigin(spec: SourceSpec, ctx: SourceContext): MemoryStore {
+  const store = spec.open(ctx);
+  return { ...store, search: (query, limit) => store.search(query, limit).map(m => ({ ...m, source: spec.id })) };
+}
+
 /**
  * 按配置打开记忆源。
  *
@@ -294,7 +300,7 @@ export function openSource(id: string, ctx: SourceContext): MemoryStore {
         close: () => fallback.close(),
       };
     }
-    const store = spec.open(ctx);
+    const store = withOrigin(spec, ctx);
     if (!store.ok) {
       logger.warn('[recall-rebuild] 记忆源 ' + spec.label + ' 不可用:' + store.label);
     }
@@ -319,7 +325,7 @@ export function openSource(id: string, ctx: SourceContext): MemoryStore {
   const opened: MemoryStore[] = [];
   const failed: string[] = [];
   for (const spec of detected) {
-    const store = spec.open(ctx);
+    const store = withOrigin(spec, ctx);
     if (store.ok) {
       opened.push(store);
     } else {

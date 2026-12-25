@@ -394,6 +394,19 @@ function mountRoutes(wctx, getStores, trustedHosts, opts) {
                 writeJson(res, req.method === 'HEAD', settingsPayload(opts.settings));
                 return;
             }
+            // 正文不随统计轮询返回。即使配置了远程可信主机，详情仍只允许本机同源读取。
+            if (rel === '/settings/recall' && opts.settings) {
+                const host = parseAuthority(header(req.headers ?? {}, 'host') ?? '');
+                const peer = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '');
+                const site = header(req.headers ?? {}, 'sec-fetch-site');
+                if (!host || !isLoopbackHostname(host.hostname) || !isLoopbackHostname(peer) ||
+                    (site && site !== 'same-origin') || header(req.headers ?? {}, 'x-recall-preview') !== '1') {
+                    writeError(res, 403, '仅限本机设置页查看');
+                    return;
+                }
+                writeJson(res, req.method === 'HEAD', opts.settings.lastRecall?.() ?? null);
+                return;
+            }
             // 设置页保存:body 是 { values: { 'rebuild.enabled': false, ... } }
             if (rel === '/settings/save' && opts.settings) {
                 if (req.method !== 'POST') {

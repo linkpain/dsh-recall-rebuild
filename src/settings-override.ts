@@ -46,6 +46,12 @@ export interface SettingField {
  */
 export const SETTING_FIELDS: readonly SettingField[] = [
   {
+    key: 'observability.previewText',
+    kind: 'boolean',
+    label: '预览回忆正文',
+    hint: '仅在内存中保留最近一轮桌面对话的回忆。重启后生效，不写入日志，已识别的 IM 对话始终隐藏正文。',
+  },
+  {
     key: 'rebuild.enabled',
     kind: 'boolean',
     label: '生成式重建',
@@ -55,7 +61,7 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     key: 'rebuild.prefetch',
     kind: 'boolean',
     label: '后台预取',
-    hint: '每轮结束后为下一轮提前重建好回忆,命中时 0 等待。关掉后每轮都要现算。',
+    hint: '后台重建回忆。问题、上下文和候选记忆一致时可直接复用，关闭后每轮都等待重建。',
   },
   {
     key: 'rebuild.prefetchFallbackMode',

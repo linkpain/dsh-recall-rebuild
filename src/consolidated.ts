@@ -10,6 +10,7 @@
  * 本文件:巩固层存储(记忆条目/联想图/meta)+ 纯逻辑(聚类/相似度/遗忘判定)。
  * 引擎(LLM 抽象、触发调度)在 consolidate.ts。
  */
+import { factRelation, sameStatement } from './facts.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { LoggerLike } from './store.js';
@@ -32,6 +33,8 @@ export interface ConsolidatedMemory {
   content: string;
   /** 蒸馏来源:底层记忆 id 列表。 */
   sourceIds: string[];
+  /** 最后一次明确支持该事实的原始证据时间，旧数据可缺省。 */
+  evidenceAt?: number;
   /** 置信度 0-1:来源碎片数、一致性、命中频率共同决定。 */
   confidence: number;
   status: ConsolidatedStatus;
@@ -276,6 +279,8 @@ export function judgeSupersede(oldText: string, freshText: string, threshold: nu
   const score = supersedeScore(x, y);
   if (score < threshold) return { score, sameTemplate: false, sameFact: false, formVariant: false };
 
+  const relation = factRelation(x, y);
+  if (relation) return { score, sameTemplate: relation === 'conflict', sameFact: false, formVariant: false };
   const pairs = lcsMatch(x, y);
   const gaps: { removed: string; added: string }[] = [];
   let oi = 0;
@@ -399,26 +404,42 @@ export function findSupersedePairs(
   threshold: number,
 ): [string, string][] {
   const pairs: [string, string][] = [];
-  const taken = new Set<string>();
+  const freshIds = new Set(fresh.map(m => m.id));
+  const byId = new Map(existing.map(m => [m.id, m]));
   for (const old of existing) {
     if (old.status === 'superseded') continue;
     let bestId = '';
     let bestScore = 0;
     for (const f of fresh) {
       if (f.id === old.id || f.type !== old.type || f.userKey !== old.userKey) continue;
-      if (f.content.trim() === old.content.trim()) continue;
+      if (sameStatement(f.content, old.content)) continue;
+      const next = byId.get(f.id);
+      if (next?.status === 'superseded') continue;
+      // 本轮一起产出的两条不能凭数组顺序互相取代。旧证据重新入队也不能倒灌。
+      if (freshIds.has(old.id) || old.evidenceAt !== undefined) {
+        if (next?.evidenceAt === undefined || old.evidenceAt === undefined || next.evidenceAt <= old.evidenceAt) continue;
+      }
+      if (next?.evidenceAt !== undefined && old.evidenceAt !== undefined &&
+          factRelation(old.content, f.content) === 'conflict') {
+        if (next.evidenceAt > (byId.get(bestId)?.evidenceAt ?? -Infinity)) {
+          bestId = f.id;
+          bestScore = 1;
+        }
+        continue;
+      }
       if (containment(f.content, old.content) < 0.3) continue; // 预筛:连话题都不沾边
       const j = judgeSupersede(old.content, f.content, threshold);
       // 分数够高还不够:必须是「同一模板换了一个值」。
       // 「用户的妈妈住在杭州」→「用户住在杭州」分数 1.0,但那是换了主语的两件事。
-      if (!j.sameTemplate || j.sameFact) continue;
-      if (j.score > bestScore) {
+      if (!j.sameTemplate || j.sameFact || j.formVariant) continue;
+      const bestTime = byId.get(bestId)?.evidenceAt ?? -Infinity;
+      const nextTime = next?.evidenceAt ?? -Infinity;
+      if (nextTime > bestTime || (nextTime === bestTime && j.score > bestScore)) {
         bestScore = j.score;
         bestId = f.id;
       }
     }
-    if (bestId && !taken.has(bestId)) {
-      taken.add(bestId);
+    if (bestId) {
       pairs.push([bestId, old.id]);
     }
   }
@@ -1168,6 +1189,7 @@ export class ConsolidatedStore {
     if (!m) return undefined;
     const now = Date.now();
     m.content = content;
+    m.evidenceAt = now;
     m.confidence = Math.max(m.confidence, Math.min(0.95, opts.confidenceThreshold + 0.3));
     m.updatedAt = now;
     // 用户手改 = 重新主张这条记忆:沉默期归零(与 reinforceMany 同理),否则
@@ -1219,7 +1241,7 @@ export class ConsolidatedStore {
     for (const [newId, oldId] of pairs) {
       const fresh = this.memories.get(newId);
       const old = this.memories.get(oldId);
-      if (!fresh || !old || newId === oldId) continue;
+      if (!fresh || !old || newId === oldId || fresh.status === 'superseded' || fresh.userKey !== old.userKey) continue;
       if (old.status === 'superseded') continue; // 已被取代,不叠加指针
       old.status = 'superseded';
       old.supersededBy = newId;
@@ -1423,12 +1445,12 @@ export class ConsolidatedStore {
 
   // ── 待巩固碎片缓冲(pending) ────────────────────────────────
   /** 读 pending 碎片(容错)。 */
-  pending(): { id: string; content: string; userKey: string | null; ts: number }[] {
+  pending(): { id: string; content: string; userKey: string | null; evidenceAt?: number; ts: number }[] {
     return this.readJson(this.files.pending, []);
   }
 
   /** 追加 pending 碎片(去重,限量防膨胀)。 */
-  addPending(items: { id: string; content: string; userKey: string | null }[], max: number): void {
+  addPending(items: { id: string; content: string; userKey: string | null; evidenceAt?: number }[], max: number): void {
     const cur = this.pending();
     const key = (p: { id: string; userKey: string | null }) => JSON.stringify([p.userKey, p.id]);
     const byKey = new Map(cur.map((p) => [key(p), p]));
@@ -1437,7 +1459,9 @@ export class ConsolidatedStore {
     for (const it of items) {
       const prior = byKey.get(key(it));
       if (prior) {
-        if (prior.content === it.content) continue;
+        if (prior.evidenceAt !== undefined && (it.evidenceAt ?? -Infinity) < prior.evidenceAt) continue;
+        if (prior.content === it.content && prior.evidenceAt === it.evidenceAt) continue;
+        prior.evidenceAt = it.evidenceAt;
         prior.content = it.content;
         prior.ts = now;
       } else {
@@ -1453,7 +1477,7 @@ export class ConsolidatedStore {
 
   /** 仅确认本次成功的快照，保留模型运行期间同 ID 的改写和其他用户的碎片。 */
   acknowledgePending(done: ReturnType<ConsolidatedStore['pending']>): boolean {
-    const key = (p: typeof done[number]) => JSON.stringify([p.userKey, p.id, p.ts, p.content]);
+    const key = (p: typeof done[number]) => JSON.stringify([p.userKey, p.id, p.ts, p.content, p.evidenceAt]);
     const completed = new Set(done.map(key));
     return this.writeJson(this.files.pending, this.pending().filter((p) => !completed.has(key(p))));
   }

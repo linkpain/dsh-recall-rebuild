@@ -16,6 +16,8 @@ export interface ConsolidatedMemory {
     content: string;
     /** 蒸馏来源:底层记忆 id 列表。 */
     sourceIds: string[];
+    /** 最后一次明确支持该事实的原始证据时间，旧数据可缺省。 */
+    evidenceAt?: number;
     /** 置信度 0-1:来源碎片数、一致性、命中频率共同决定。 */
     confidence: number;
     status: ConsolidatedStatus;
@@ -589,6 +591,7 @@ export declare class ConsolidatedStore {
         id: string;
         content: string;
         userKey: string | null;
+        evidenceAt?: number;
         ts: number;
     }[];
     /** 追加 pending 碎片(去重,限量防膨胀)。 */
@@ -596,6 +599,7 @@ export declare class ConsolidatedStore {
         id: string;
         content: string;
         userKey: string | null;
+        evidenceAt?: number;
     }[], max: number): void;
     /** 仅确认本次成功的快照，保留模型运行期间同 ID 的改写和其他用户的碎片。 */
     acknowledgePending(done: ReturnType<ConsolidatedStore['pending']>): boolean;

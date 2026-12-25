@@ -8,6 +8,15 @@
 
 （暂无）
 
+## [0.1.44] - 2026-12-25
+
+- 修复连续追问时复用旧回答的问题。预取按问题、上下文和有序候选校验，取消候选重叠时的临时复用。
+- 关闭睡眠巩固后停止入队、注入巩固记忆和联想强化，原始检索继续工作。
+- 优先检索本轮问题，补充常用中文关联词。固定 40 题在四条检索路径上的前五命中数均从 28 提高到 34。
+- 用原始证据日期判断部分新旧事实，保护并存的偏好、不同人物和否定表述，避免同批记录互相取代。
+- 设置页新增「本次回忆详情」。可查看来源、缓存和注入方式，桌面正文预览默认关闭。限长和去重后仅标注实际提供的依据。
+- 增加模拟多轮对话、历史证据回放、开关隔离和本机预览权限测试。
+
 ## [0.1.43] - 2026-12-25
 
 - 更新中英文 README，用同一段对话展示原始记忆、重建上下文和模型回复，补充检索、预取回退、睡眠巩固和联想扩散的说明。
@@ -454,7 +463,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.43...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.44...HEAD
+[0.1.44]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.40...v0.1.41

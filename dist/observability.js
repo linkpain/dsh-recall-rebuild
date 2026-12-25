@@ -81,6 +81,12 @@ export class RebuildLogger {
     includeFragments;
     logger;
     roundNo = 0;
+    previewText;
+    latest = null;
+    /** 独立于日志开关，永远不回读历史文件。 */
+    lastRecall() {
+        return this.latest;
+    }
     stats = {
         rounds: 0,
         hits: 0,
@@ -103,6 +109,7 @@ export class RebuildLogger {
         this.enabled = opts.enabled;
         this.statsEnabled = opts.statsEnabled ?? true;
         this.includeFragments = opts.includeFragments;
+        this.previewText = opts.previewText === true;
         this.logger = opts.logger;
         this.retainDays = opts.retainDays ?? 0;
         // 用磁盘上的历史累计做种子。
@@ -145,6 +152,22 @@ export class RebuildLogger {
         if (partial.error)
             this.stats.errors += 1;
         this.stats.lastRoundAt = new Date().toISOString();
+        const preview = partial.userKey || partial.privateTurn ? 'private' : this.previewText ? 'visible' : 'off';
+        const supplied = new Set(partial.sourceIds);
+        this.latest = {
+            ts: this.stats.lastRoundAt, round: this.roundNo,
+            cache: partial.cache ?? 'unused', mode: partial.rebuiltFrom ?? 'none',
+            latencyMs: partial.latencyMs, preview,
+            candidates: partial.memoryIds.map((id, i) => ({
+                source: partial.origins?.[i] ?? '原始记忆', supplied: supplied.has(id),
+                ...(preview === 'visible' ? { text: truncate(partial.fragments?.[i] ?? '', 240) } : {}),
+            })),
+            ...(preview === 'visible' ? { query: truncate(partial.searchQuery ?? partial.query, 500), result: partial.rebuilt } : {}),
+            truncated: !!partial.truncated, partial: !!partial.partial,
+            // 只传固定分类，错误原文可能携带敏感信息。
+            reason: partial.injection === 'none'
+                ? (partial.cache === 'miss' ? '按设置跳过本轮' : '没有可用的回忆') : undefined,
+        };
         // 独立于逐轮审计日志，默认仅落盘计数。
         if (this.statsEnabled && Date.now() - this.lastStatsWrite > this.statsIntervalMs)
             this.flushStats();
@@ -158,6 +181,7 @@ export class RebuildLogger {
             query: this.includeFragments ? truncate(partial.query, 300) : '',
             hitCount: partial.hitCount,
             memoryIds: partial.memoryIds.slice(0, 10),
+            cache: partial.cache, sourceIds: partial.sourceIds,
             fragments: this.includeFragments
                 ? (partial.fragments ?? []).slice(0, 5).map((f) => truncate(f, 200))
                 : [],

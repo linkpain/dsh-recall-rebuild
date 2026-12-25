@@ -1495,7 +1495,7 @@ check('prefetch:原文顶上那轮的正文不含标记语法标签以外的装�
 await rc.flushRecallPrefetch();
 
 // 第二轮:同一批候选记忆 → 命中上一轮(降级轮)记下的缓存,0 等待注入
-const pfTurn2 = [mkMsg('user', '今天也一样,来一杯')];
+const pfTurn2 = [mkMsg('user', '我下午想喝点冰的咖啡')];
 const pfCallsBefore = pf.state.calls;
 const pfT1 = Date.now();
 const pfRes2 = await runPreStep(pfListener, pfTurn2, { kind: 'enter', messages: pfTurn2 });
@@ -1552,10 +1552,9 @@ const nfElapsed = Date.now() - nfT0;
 check('prefetch:skip 模式不阻塞', nfElapsed < 150, `${nfElapsed}ms`);
 check('prefetch:skip 模式本轮不注入', nfRes.messages.length === nfTurn.length);
 check('prefetch:skip 模式仍排了后台预取', nf.state.calls === 1, String(nf.state.calls));
-// 近似命中的两个门槛是拿真实日志回放标定的,别随手改大:改大等于把「上一个话题」
-// 的重建误当成命中,注入内容跑题;改小则 miss 变多、又回到动辄 6 秒的阻塞等待。
-check('prefetch:近似命中重叠门槛是 0.2', rc.PREFETCH_APPROX_OVERLAP === 0.2, String(rc.PREFETCH_APPROX_OVERLAP));
-check('prefetch:近似命中窗口是 20 分钟', rc.PREFETCH_APPROX_TTL_MS === 20 * 60_000, String(rc.PREFETCH_APPROX_TTL_MS));
+check('prefetch:相同候选下不同问题不可复用',
+  rc.prefetchKey(fakeStore.search('x', 5), null, 'agent', '问日期') !== rc.prefetchKey(fakeStore.search('x', 5), null, 'agent', '问地点'));
+check('prefetch:缓存键不保留问题原文', !rc.prefetchKey([], null, '', '私人问题').includes('私人问题'));
 check('prefetch:skip 模式的跳过原因写进日志',
   nfLogs.length === 1 && nfLogs[0].rebuiltFrom !== 'raw-prefetch' && /预取未命中/.test(nfLogs[0].error ?? ''),
   JSON.stringify(nfLogs[0] ?? null));
@@ -1568,6 +1567,7 @@ rc.resetRecallPrefetch();
   const rawLogs = [];
   let pendingCalls = 0;
   const fakeConsolidated = {
+    list: () => [],
     addPending: () => { pendingCalls += 1; },
   };
   rc.registerRecallRebuild(raw.ctx, fakeStore, plugin.Config({ rebuild: { enabled: false } }), {
@@ -1718,7 +1718,7 @@ for (const [mode, want] of [['throw', 'error'], ['slow', 'timeout']]) {
   const badTurn1 = [mkMsg('user', '我下午想喝点冰的咖啡')];
   await runPreStep(badListener, badTurn1, { kind: 'enter', messages: badTurn1 });
   await rc.flushRecallPrefetch();
-  const badTurn2 = [mkMsg('user', '今天也一样,来一杯')];
+  const badTurn2 = [mkMsg('user', '我下午想喝点冰的咖啡')];
   await runPreStep(badListener, badTurn2, { kind: 'enter', messages: badTurn2 });
   const lastLog = badLogs[badLogs.length - 1] ?? {};
   check(`prefetch:失败原因(${want})被下一轮日志带出`,

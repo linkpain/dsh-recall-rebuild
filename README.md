@@ -65,9 +65,9 @@ flowchart TD
     J -. 后续对话 .-> E
 ```
 
-**先找到相关的片段。** 插件先排除自己和能识别的其他记忆插件注入的内容，再取最近 8 条消息构造查询，避免上轮回忆反复成为下轮检索词。`source: auto` 会同时查询探测到的记忆库，按各库的结果排名融合并去重。
+**先找到相关的片段。** 插件先排除自己和能识别的其他记忆插件注入的内容，优先检索本轮问题。遇到简短指代或未命中时，可使用宿主传入的最近消息补充线索，默认最多取 8 条。`source: auto` 会同时查询探测到的记忆库，按各库的结果排名融合并去重。
 
-**再决定哪些内容值得带进这次对话。** 通过用户归属过滤后，插件用这些片段匹配巩固记忆。默认最多取 5 条原始候选，启用巩固时还可补入最多 4 条直接相关的长期记忆和 1 条联想。合并排序会考虑时效，30 天后时效权重降到一半并保持这个下限。同一插件实例、agent 和用户在 30 分钟内用过的记忆会给新候选让位，仍然有机会入选。
+**再决定哪些内容值得带进这次对话。** 通过用户归属过滤后，插件用这些片段匹配巩固记忆。默认最多取 5 条原始候选，启用巩固时通常还可补入 4 条直接相关的长期记忆和 1 条联想。合并排序会考虑时效，30 天后时效权重降到一半并保持这个下限。保留排在首位的候选后，其余近期用过的记忆会给新候选让位。
 
 **最后重建并注入。** 插件调用 DSH 配置的默认模型，传入当前话题、片段内容以及可用的类型和场景信息。提示词要求合并重复描述，保留有依据的时间、人物关系和情绪。片段没有提到的日期、地点或情绪不应补写。生成文本仍可能出错，核对事实时可以查看原文和来源 ID。
 
@@ -85,7 +85,7 @@ flowchart TD
 
 插件用 `source.kind = plugin:recall-rebuild` 标记消息，默认附带最多 8 个依据 ID。新注入追加在消息批次末尾，保留已有历史前缀，便于宿主复用提示词缓存。`inject.strategy: replace` 只在同一批次已有本插件的注入时原位替换，其他插件的消息保留。`append` 则始终追加。
 
-原文回退和模型重建使用相同的外层标签。要判断这次实际走了哪条路径，请查看日志里的 `rebuiltFrom`。
+原文回退和模型重建使用相同的外层标签。在设置页的「本次回忆详情」中可以查看本轮走了哪条路径。
 
 </details>
 
@@ -101,7 +101,9 @@ flowchart TD
 | 每轮都按当前问题重新整理 | `prefetch: false` | 有可用候选时等待当轮重建，受首字和总超时限制 |
 | 只使用检索原文 | `enabled: false` | 关闭生成式重建，保留检索和原文注入。睡眠巩固由 `consolidate.enabled` 单独控制 |
 
-**预取怎样避免复用过时内容？** 缓存按插件实例、agent、用户和记忆版本区分。完全匹配的结果可复用 30 分钟。如果只是新增了部分依据，20 分钟内的旧结果也可能临时复用，但旧依据必须全部保留、内容未变，且至少覆盖当前候选的 20%。此时插件会按新候选再安排一次重建。例如，第一次只找到了音响和长椅的记录，第二次才找到北岸那条，缓存里的回忆可能暂时还没提到北岸。如果原依据被移除或内容改变，对应的旧结果就不能再复用。
+**预取怎样避免复用过时内容？** 插件按实例、agent 和用户隔离缓存。检索问题、送去重建的上下文、候选顺序与内容一致时，完整结果在 30 分钟内可以复用。先问「去湖边怎么走」，再问「湖边哪儿安静」，即便两轮都查到同一批记录，第二轮也会重新处理。增删候选同样会使旧结果失效。
+
+这项调整会减少缓存命中。默认设置下，连续换问题时可能更常看到原文。如果更重视每轮都按新问题组织一段回忆，可选择当轮等待重建。
 
 **为什么有时只看到半段回忆？** 默认从请求发出到首字最多等 4 秒，总超时为 8 秒，首字等待计入总时长。当轮重建超时且已有至少 60 个字符时，可以保留这部分文字。没有可用文本时，插件尝试注入原文。模型路由缺失也可能导致原文回退。
 
@@ -109,6 +111,7 @@ flowchart TD
 
 比如库里存的是「周末常去湖边遛狗」，这次只问「湖边」。整句中文可能被全文索引当成一个词元。插件会拆出「周末」「湖边」「遛狗」这样的相邻字符组合，让短查询也有机会找到长句。
 
+- 检索时会为少量常用中文表达补充相关词，例如「单车」和「自行车」。扩展词的权重低于直接命中，插件保留原始问题供重建使用。
 - `prime` 结合严格和宽松的全文检索、LIKE 覆盖度、单字覆盖及字符 n-gram 余弦相似度。通用源在内存中做词元、单字和字符片段匹配。
 - 多路结果按倒数排名融合（RRF），再对靠前的候选做相似度重排。即使各库的打分尺度不同，也可以按候选在各自结果中的名次合并。
 - 字符相似度对完全换说法的句子仍可能漏检。`memory-vector` 有兼容的 `.vec` 文件时，还可以使用来源插件已生成的向量扩展候选。插件本身无需单独部署向量模型。
@@ -128,11 +131,26 @@ flowchart TD
 | 一段时间没有提起 | 记录可从 `active` 进入 `dormant`。基准窗口为 30 天，置信度较高的条目保留更久 |
 | 又有相关证据 | 休眠记录可以重新激活。已被替代的旧记录不会仅靠相似度自动恢复 |
 
+对于住址、生日和明确的偏好反转等简单陈述，插件会参考原始记录时间。已知日期时，重新检索到旧住址不会把它当成最近搬家。询问「以前住在哪」时仍可查到原始记录，能识别日期的记录会带上日期。不同人物和可以并存的偏好应分别保留。判断依赖文字和时间线索，表述变化较大时仍可能漏判，例如从「正在投简历」到「已经入职」。
+
+关闭 **睡眠巩固** 并重启后，新片段停止入队，回忆注入仅使用原始记忆源，暂停巩固、联想扩散、强化和遗忘扫描。现有文件保留，仍可通过识海和管理命令查看。
+
 数据默认保存在 `$DSH_HOME/recall-rebuild/consolidated/`。休眠会保留条目，超出 `consolidate.maxEntries` 的存储上限则可能淘汰低分条目及联想。使用[管理命令](#管理长期记忆) 可以检查或修正结果。
 
 ## 如何验证重建效果
 
-打开 **设置 → 回忆重建 → 运行统计**。统计默认跨重启累积，观察一轮对话前后的差值，就能判断这轮走了哪条路径。
+打开 **设置 → 回忆重建 → 本次回忆详情**，点击「刷新详情」查看最近一轮检索。这里会显示检索来源、候选条数、缓存状态、用时和注入方式。展开来源列表，可以区分只进入候选的片段和实际送给重建模型或写入原文的片段。提供给模型的依据不代表模型逐条引用了它们。
+
+要比较正文，打开「预览回忆正文」，保存并重启 DSH，再发一条测试消息。默认隐藏正文。预览只在内存里保留最近一轮，重启后清空，仅本机设置页可以读取。已识别的 IM 对话不展示正文。逐轮审计日志由单独的开关控制。
+
+<details>
+<summary>查看本次回忆详情示例（模拟对话，已开启正文预览）</summary>
+
+![本次回忆详情展示检索问题、三条候选来源、缓存命中和重建结果](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.44/docs/images/recall-detail.png)
+
+</details>
+
+**运行统计** 默认跨重启累积，观察一轮对话前后的差值，可以了解插件使用情况。
 
 | 统计变化 | 能说明什么 |
 | --- | --- |
@@ -140,7 +158,7 @@ flowchart TD
 | 「注入成功」增加，「重建成功」没变 | 本轮可能使用了原文、回退内容或超时保留的部分文字 |
 | 「重建成功」增加 | 本轮实际注入了预取或当轮生成的重建结果，排除了超时残片和原文回退 |
 
-例如，默认配置第一次遇到豆包的三条记录时，可能看到「有命中」和「注入成功」各加一。等后台重建完成，后续对话再次命中这组依据时，「重建成功」才可能增加。统计能说明走了哪条路径，判断内容是否准确还要对照原文。
+例如，默认配置第一次遇到豆包的三条记录时，可能看到「有命中」和「注入成功」各加一。等后台重建完成，后续对话再次以相同问题和上下文命中这组依据时，「重建成功」才可能增加。统计能说明走了哪条路径，判断内容是否准确还要对照原文。
 
 <details>
 <summary>排查单轮效果，比较检索片段和实际注入的文字</summary>
@@ -348,6 +366,7 @@ observability:
 | `user.isolation` | `auto` | `auto` 排除已归属其他人的原文，`strict` 仅用已归属本人的原文，`off` 关闭隔离 |
 | `user.isolationDir` | 空 | 默认目录为 `$DSH_HOME/recall-rebuild/namespaces` |
 | `user.sourceTagPattern` | 空 | 自定义桥接消息的身份识别正则，需包含用户 ID 捕获组 |
+| `observability.previewText` | `false` | 允许在本机设置页预览最近一轮桌面回忆正文，独立于审计日志 |
 | `observability.logEnabled` | `false` | 按天写入逐轮审计日志 |
 | `observability.logDir` | 空 | 默认目录为 `$DSH_HOME/recall-rebuild/logs` |
 | `observability.includeFragments` | `false` | 将原始片段写入审计日志，可能包含对话隐私 |
@@ -416,9 +435,10 @@ node scripts/serve-sea-demo.mjs 8791 651
 | 中文检索和巩固行为 | `npm run test:eval`、`npm run test:consolidate` |
 | 四种视图、路由及参数 | `node scripts/verify-sea.mjs` |
 | 用户隔离、并发、缓存与计数 | `node scripts/verify-lifecycle.mjs` |
+| 连续追问、旧事实回流、来源和预览隐私 | `npm run test:dialogue` |
 | 检查 npm 包文件 | `npm pack --dry-run` |
 
-v0.1.42 在仓库的 40 条中文测试样本中，prime、通用源、palace 和 dsh-memory 的 recall@5 均为 70%。这组结果用于回归测试，实际命中率随语料和提问方式而变。
+在仓库固定的 40 道中文检索题上，prime、通用源、palace 和 dsh-memory 四条路径的 Recall@5 都从 v0.1.43 的 28/40（70%）提高到 v0.1.44 的 34/40（85%）。这组题用于调试和回归检查，只衡量前五条候选能否找到目标记忆。多轮评测使用模拟模型检查上下文注入，实际聊天效果还取决于记忆库和所用模型。
 
 `ui/` 使用浏览器原生 ES 模块和 Canvas 2D。修改 TypeScript 后需重新构建并提交 `dist/`，供直接从仓库安装的宿主加载。新增数据源时，在 `src/sources/registry.ts` 注册适配器并补充对应测试。
 
@@ -434,7 +454,7 @@ v0.1.42 在仓库的 40 条中文测试样本中，prime、通用源、palace �
 
 Imagine asking, “Should we take our dog to the lake the same way as last time?” One record mentions that the dog hid when the speakers came on. Another mentions that he started running again on the quiet north shore. The plugin can connect those details in the context it supplies to the assistant. The assistant can then suggest starting on the north shore.
 
-1. **Retrieve.** Before the model responds to a new user message, the plugin searches recent conversation topics across available stores, filters candidates by user and adds relevant consolidated memories and associations. Recently injected items yield priority to fresh evidence.
+1. **Retrieve.** Before the model responds to a new user message, the plugin searches recent conversation topics across available stores, filters candidates by user and adds relevant consolidated memories and associations. The leading match keeps its position. Recent repeats further down the list yield priority to fresh evidence.
 2. **Reconstruct.** The model is asked to preserve the time, setting, relationships and feelings supported by the fragments. By default, a cache miss supplies source text immediately and schedules reconstruction in the background. Set `rebuild.prefetch` to `false` to generate a fresh recollection during the current turn, or `rebuild.enabled` to `false` to use source text only.
 3. **Inject.** The plugin appends context to the message batch with source IDs. With the default `replace` strategy, retries replace only this plugin’s earlier injection in the same batch.
 4. **Consolidate.** A background job groups related fragments per user, reinforces repeated observations and tracks changes over time. Dormant memories can return when new evidence appears. Superseded records stay out of recall.
@@ -447,7 +467,7 @@ Install it in the same profile as your memory plugin. This example uses the desk
 dsh plugin --profile desktop add dsh-recall-rebuild
 ```
 
-Restart DSH and use `/recall-rebuild sources` to check source detection. Ask about an earlier conversation, then check **Settings → 回忆重建**. A retrieval hit, an injection and a successful reconstruction are separate counters. A raw fallback can increase the first two without increasing the third. Per-turn logs are off by default and can contain private text when enabled.
+Restart DSH and use `/recall-rebuild sources` to check source detection. Ask about an earlier conversation, then check **Settings → 回忆重建**. A retrieval hit, an injection and a successful reconstruction are separate counters. A raw fallback can increase the first two without increasing the third. Cache reuse requires matching questions, context and ordered evidence. See [本次回忆详情](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.44/docs/images/recall-detail.png) for sources, cache status and the injection method. The optional local text preview keeps one round in memory and hides recognized IM messages. Disabling consolidation stops queueing and excludes consolidated records from recall after restart. Per-turn logs are off by default and can contain private text when enabled.
 
 ### Memory Sea
 

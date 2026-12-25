@@ -24,6 +24,7 @@
 import { createHash } from 'node:crypto';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { rebuildMemory } from './rebuild.js';
+import { asksHistory, factRelation, factSlot, preferCurrent, sameStatement, sourceTime } from './facts.js';
 import { decayFactor } from './store.js';
 import { extractUserKey } from './namespace.js';
 import { decideInjection, similarity } from './consolidated.js';
@@ -138,7 +139,10 @@ export function buildRecallQuery(messages, cfg) {
         const t = sanitizeQueryText(msgText(tail[i]));
         if (!t)
             continue;
-        const take = t.slice(0, 500);
+        // 长消息的末尾通常才是具体问题，不能让共同的粘贴前缀吞掉它。
+        const budget = Math.min(500, cfg.query.maxChars);
+        const head = Math.floor((budget - 1) / 2);
+        const take = t.length <= budget ? t : t.slice(0, head) + '…' + t.slice(-(budget - head - 1));
         if (total + take.length > cfg.query.maxChars) {
             const remain = cfg.query.maxChars - total;
             if (remain > 40)
@@ -157,11 +161,8 @@ export function buildRecallQuery(messages, cfg) {
  * 而超时那 4 轮还白等满 8 秒、最后什么都没注入。
  *
  * 宿主的 pre-step 是同步闸门,拿不到「本轮结束」的回调,所以这里退一步:
- * 本轮注入**上一轮已经算好**的重建结果(0 等待),注入完再在后台为下一轮预取。
- * 代价是记忆滞后一轮 —— 实测相邻两轮的召回碎片重合度中位 20%,「上一轮想到的」
- * 大多也是「这一轮要想到的」;而省下的是每轮 7 秒的硬等待。
- *
- * 缓存按插件实例、agent、用户和候选内容版本隔离。
+ * 命中要求问题、上下文、候选顺序与版本都相同。相同素材可回答不同问题，
+ * 新增素材也可能纠正旧事实，不能按候选重合度复用旧结果。
  *
  * TTL 取 30 分钟而不是 10 分钟:线上相邻两轮间隔中位 9.1 分钟、p90 55.6 分钟,
  * 10 分钟窗口会让「同一批候选」在多半轮次里已经过期 —— 缓存看起来在,实际命中不了。
@@ -194,8 +195,9 @@ function memoryVersion(m) {
         .update(JSON.stringify([m.id, m.content, m.type, m.sceneName]))
         .digest('hex');
 }
-export function prefetchKey(memories, userKey, scope = '') {
-    return JSON.stringify([scope, userKey, memories.map(memoryVersion).sort()]);
+export function prefetchKey(memories, userKey, scope = '', query = '') {
+    const topic = createHash('sha256').update(query).digest('hex');
+    return JSON.stringify([scope, userKey, topic, memories.map(memoryVersion)]);
 }
 /** 取预取结果;过期即丢弃(过期缓存比没有更危险:它对应的是很久以前的话题)。 */
 function takePrefetch(key) {
@@ -207,32 +209,6 @@ function takePrefetch(key) {
         return undefined;
     }
     return { text: hit.text, sourceIds: hit.sourceIds, truncated: hit.truncated };
-}
-/** 只在候选增加且旧依据完整保留时复用。编辑、删除或过滤掉任何依据均需重建。 */
-export const PREFETCH_APPROX_TTL_MS = 20 * 60_000;
-export const PREFETCH_APPROX_OVERLAP = 0.2;
-function takeApproxPrefetch(key) {
-    if (!prefetchCache.size)
-        return;
-    const [scope, user, versions] = JSON.parse(key);
-    const current = new Set(versions);
-    const now = Date.now();
-    let best;
-    let bestSize = 0;
-    for (const [cachedKey, entry] of prefetchCache) {
-        if (now - entry.at > PREFETCH_APPROX_TTL_MS)
-            continue;
-        const [owner, cachedUser, old] = JSON.parse(cachedKey);
-        if (owner !== scope || user !== cachedUser || old.length < current.size * PREFETCH_APPROX_OVERLAP)
-            continue;
-        if (!old.every((version) => current.has(version)))
-            continue;
-        if (old.length > bestSize || (old.length === bestSize && entry.at > (best?.at ?? 0))) {
-            best = entry;
-            bestSize = old.length;
-        }
-    }
-    return best;
 }
 /**
  * 后台为下一轮预取一次重建。**绝不**传 payload.signal:那个 signal 会在本 step 结束时
@@ -407,8 +383,12 @@ function clipAtSentence(text, budget) {
  * 这版按「去重 → 分组配额 → 句读截断」处理,顺序是相关度(priority)降序。
  */
 export function buildRawInjectionText(memories, maxChars) {
+    return buildRawInjection(memories, maxChars)?.text ?? '';
+}
+function buildRawInjection(memories, maxChars) {
+    const sourceIds = [];
     if (memories.length === 0 || maxChars <= 0)
-        return '';
+        return;
     const ordered = memories
         .slice()
         // 同分时新者优先;时间也相同必须返回 0,否则比较器对「相等元素」返回非 0 会让顺序随机
@@ -417,7 +397,7 @@ export function buildRawInjectionText(memories, maxChars) {
     // 去重:同一条记忆的不同说法只留当前相关度最高的那份,不重复占预算。
     const unique = [];
     for (const m of ordered) {
-        if (unique.some((u) => similarity(u.m.content, m.content) >= RAW_DEDUPE_SIMILARITY))
+        if (unique.some((u) => similarity(u.m.content, m.content) >= RAW_DEDUPE_SIMILARITY && !factRelation(u.m.content, m.content)))
             continue;
         unique.push({ m, line: rawLineOf(m) });
     }
@@ -440,6 +420,7 @@ export function buildRawInjectionText(memories, maxChars) {
         if (!text)
             continue;
         lines.push(text);
+        sourceIds.push(unique[i].m.id);
         total += text.length + 1;
         used.set(key, (used.get(key) ?? 0) + text.length + 1);
         taken.add(i);
@@ -455,9 +436,10 @@ export function buildRawInjectionText(memories, maxChars) {
         if (!text)
             continue;
         lines.push(text);
+        sourceIds.push(unique[i].m.id);
         total += text.length + 1;
     }
-    return lines.join('\n');
+    return lines.length ? { text: lines.join('\n'), sourceIds } : undefined;
 }
 /** 构造重建片段注入消息(source.kind 用 v4 语义,避免被当作"用户消息"捕获/再次蒸馏)。 */
 function buildInjectionMessage(text, sourceIds, cfg) {
@@ -478,7 +460,7 @@ function buildInjectionMessage(text, sourceIds, cfg) {
  * 命中条目 → touch(越用越稳)+ 联想扩散(附加强关联主题片段)。
  * 受用户隔离约束:IM 不复用旧版本可能混入多人碎片的无主巩固条目。
  */
-function mergeConsolidated(memories, consolidated, userKey, cfg, logger) {
+function mergeConsolidated(memories, consolidated, userKey, cfg, logger, historical) {
     try {
         const now = Date.now();
         const forgetOpts = {
@@ -496,17 +478,44 @@ function mergeConsolidated(memories, consolidated, userKey, cfg, logger) {
         // 休眠条目的复活线索:与当前召回碎片足够相似 = 它「又被提起了」。
         // 缺了这一步,dormant 就是单向的 —— 召回侧只遍历 active,休眠条目永远拿不到
         // touch,也就永远醒不过来。相似度用零依赖的字符 2-gram Jaccard,与聚类同源。
+        const visible = consolidated.list().filter(m => m.userKey === userKey ||
+            (cfg.user.isolation === 'off' && m.userKey === null));
+        const active = visible.filter(m => m.status === 'active');
         const evidence = memories.map((m) => m.content).filter(Boolean);
+        // 仅对同一用户、已知单值属性和明确时序做裁决。召回时间不代表事实时间。
+        const matched = new Set();
+        if (!historical) {
+            const retired = visible.filter(m => m.status === 'superseded' && m.supersededBy);
+            memories = memories.filter(raw => {
+                if (!factSlot(raw.content))
+                    return true;
+                const at = sourceTime(raw.timestampStr);
+                const newer = active.find(m => m.evidenceAt !== undefined && at !== undefined && m.evidenceAt > at &&
+                    factRelation(m.content, raw.content) === 'conflict');
+                const prior = retired.find(m => sameStatement(m.content, raw.content));
+                const replacement = newer ?? (prior && active.find(m => m.id === prior.supersededBy &&
+                    (at === undefined || at <= (m.evidenceAt ?? prior.supersededAt ?? 0))));
+                if (!replacement)
+                    return true;
+                matched.add(replacement.id);
+                return false;
+            });
+        }
+        const dated = memories.map(m => ({ content: m.content, at: sourceTime(m.timestampStr) }))
+            .filter(raw => raw.at !== undefined && factSlot(raw.content));
+        const stale = ({ content, evidenceAt }) => !historical && evidenceAt !== undefined && dated.some(raw => raw.at !== undefined && raw.at > evidenceAt && factRelation(content, raw.content) === 'conflict');
+        if (memories.length)
+            consolidated.addPending(memories.map(m => ({ id: m.id, content: m.content, userKey, evidenceAt: sourceTime(m.timestampStr) })), cfg.consolidate.maxFragmentsPerRun);
         // 休眠条目本轮最多附带注入几条:本轮已有真实召回结果,再塞一堆
         // "话题沾边"的旧条目只会稀释重建质量。唤醒本身不受这个上限限制。
         const REVIVE_MAX_INJECT = 2;
         const revivedIds = [];
-        for (const m of consolidated.list()) {
-            if (m.userKey !== userKey && !(cfg.user.isolation === 'off' && m.userKey === null))
+        for (const m of visible) {
+            if (stale(m))
                 continue;
             // 状态判定集中在 decideInjection:superseded 永不注入也永不唤醒,
             // dormant 要靠「又被提起」的证据复活,active 也要过相关性闸门才进。
-            const decision = decideInjection(m, evidence, {
+            const decision = matched.has(m.id) ? { inject: true, revived: false, best: 1, reason: 'active' } : decideInjection(m, evidence, {
                 reviveSimilarity: cfg.consolidate.reviveSimilarity,
                 maxInject: REVIVE_MAX_INJECT,
                 activeMinSimilarity: cfg.consolidate.activeMinSimilarity,
@@ -535,6 +544,7 @@ function mergeConsolidated(memories, consolidated, userKey, cfg, logger) {
                 id: m.id,
                 content: m.content,
                 type: m.type,
+                source: '巩固记忆',
                 sceneName: '巩固记忆',
                 family: '',
                 priority: 6 + Math.round(Math.min(1, decision.best) * 4),
@@ -547,13 +557,14 @@ function mergeConsolidated(memories, consolidated, userKey, cfg, logger) {
             for (const l of linked) {
                 const lm = consolidated.get(l.id);
                 // 联想只带 active:被取代的旧事实不能借「联想」还魂
-                if (!lm || lm.status !== 'active' || lm.userKey !== m.userKey)
+                if (!lm || lm.status !== 'active' || lm.userKey !== m.userKey || stale(lm))
                     continue;
                 diffused.push({
                     rec: {
                         id: lm.id,
                         content: lm.content,
                         type: lm.type,
+                        source: l.hop === 1 ? '一跳联想' : '二跳联想',
                         sceneName: l.hop === 1 ? `联想:${l.score.toFixed(1)}` : `二跳联想:${l.score.toFixed(1)}`,
                         family: '',
                         priority: l.hop === 1 ? 5 : 3,
@@ -577,7 +588,7 @@ function mergeConsolidated(memories, consolidated, userKey, cfg, logger) {
         // 各项都按 Math.min 与实际候选数取小,候选不足时不会人为留空。
         const maxSlots = cfg.rebuild.maxResults * 2;
         const baseCap = Math.min(memories.length, Math.ceil(maxSlots * 0.5));
-        let consolCap = Math.min(picked.length, Math.floor(maxSlots * 0.4));
+        let consolCap = Math.min(picked.length, Math.max(matched.size, Math.floor(maxSlots * 0.4)));
         let diffusedCap = Math.min(diffused.length, Math.max(1, Math.floor(maxSlots * 0.15)));
         const byScoreDesc = (a, b) => score(b) - score(a);
         const out = memories.slice().sort(byScoreDesc).slice(0, baseCap);
@@ -655,8 +666,22 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
             const userKey = namespaces
                 ? extractUserKey(decision.messages.filter((m) => m.source?.kind === 'user').map(msgText).reverse(), cfg.user.sourceTagPattern)
                 : null;
-            let memories = store.search(query, cfg.rebuild.maxResults);
+            // 长历史会挤掉 SQLite 及分词预算里的新问题。完整语境仍交给重建模型。
+            const latest = buildRecallQuery(decision.messages.filter(m => m.source?.kind === 'user').slice(-1), cfg);
+            const focus = latest && !/^(?:那|这个|那个|刚才|然后|继续|还有|它|他|她).{0,6}[呢吗啊？?]?$/.test(latest)
+                ? latest : query;
+            let searchQuery = focus;
+            let memories = store.search(searchQuery, cfg.rebuild.maxResults);
+            if (!memories.length && focus !== query) {
+                searchQuery = query;
+                memories = store.search(query, cfg.rebuild.maxResults);
+            }
+            let cache = 'unused';
             const logBase = () => ({
+                cache,
+                searchQuery,
+                privateTurn: /<dsh_im_source[ >]/i.test(query),
+                origins: memories.map(m => m.source ?? '原始记忆'),
                 userKey,
                 isolation: cfg.user.isolation,
                 query,
@@ -683,28 +708,28 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                 // 只把"本轮实际保留"的候选记为当前用户归属(无主记忆随命中归位)
                 namespaces.recordHits(userKey, memories);
             }
-            // 睡眠巩固层:累积本轮**通过隔离后**命中的碎片(供离线巩固)。
-            // 必须在隔离过滤之后:否则 A 用户命中的碎片会以 userKey=null 落进 pending,
-            // 巩固成条目后对所有用户可见 —— 跨用户记忆污染。
-            if (consolidated) {
-                consolidated.addPending(memories.map((m) => ({ id: m.id, content: m.content, userKey })), cfg.consolidate.maxFragmentsPerRun);
+            const historical = asksHistory(focus);
+            if (!historical)
+                memories = preferCurrent(memories, m => sourceTime(m.timestampStr));
+            // 隔离与新旧判定后再入队。关闭巩固后整条链路都停用，保留已有文件。
+            if (cfg.consolidate.enabled && consolidated) {
+                memories = mergeConsolidated(memories, consolidated, userKey, cfg, logger, historical);
             }
-            // 睡眠巩固层召回:高置信稳定记忆优先,联想扩散附加强关联主题
-            if (consolidated) {
-                memories = mergeConsolidated(memories, consolidated, userKey, cfg, logger);
+            if (historical) {
+                memories = memories.map(m => {
+                    // 巩固条目的更新时间可能只是一次强化，不把它当作事件日期。
+                    if (m.source === '巩固记忆' || m.source?.endsWith('联想') || sourceTime(m.timestampStr) === undefined)
+                        return m;
+                    return { ...m, sceneName: [m.sceneName, '记录日期 ' + m.timestampStr.slice(0, 10)].filter(Boolean).join(' · ') };
+                });
             }
             // 跨轮去重:刚注入过的候选让位(不丢弃),避免每轮都刷同一段回忆
             const agentKey = JSON.stringify([instance, payload.agent?.id ?? '', userKey]);
-            memories = demoteRecentlyInjected(memories, agentKey, Date.now());
-            // 三档取数,越往后代价越高:
-            //   1) 精确命中预取 → 0 等待(记忆滞后一轮);
-            //   2) 近似命中(旧依据完整保留)→ 同样 0 等待,同时为精确键排后台预取;
-            //   3) 都没有 → 按 prefetchFallbackMode 决定:默认 'raw' 直接把原文碎片顶上去
-            //      (0 等待);'wait' 是当轮阻塞重建(限 prefetchFallbackTimeoutMs);
-            //      'skip' 是空一轮。重建失败/太短则退到 4)原文碎片注入。
-            // 旧实现只有 1) 和「直接放弃」两档,于是一次 miss 就等于这一轮彻底没有记忆 ——
-            // 线上实测注入率因此从 93% 掉到 15%。
-            const cacheKey = prefetchKey(memories, userKey, agentKey);
+            // 保留本轮首位命中，避免刚才出现过的精确匹配被弱相关碎片挤走。
+            memories = [...memories.slice(0, 1), ...demoteRecentlyInjected(memories.slice(1), agentKey, Date.now())];
+            // 本轮问题或依据变化就按配置回退，绝不把旧问题的答案当作本轮重建。
+            cache = cfg.rebuild.enabled && cfg.rebuild.prefetch ? 'miss' : 'off';
+            const cacheKey = prefetchKey(memories, userKey, agentKey, JSON.stringify([query, searchQuery]));
             let rebuilt;
             let rebuiltFrom;
             // 当轮阻塞重建的计时诊断:ttftMs(首字)/genMs(生成)/chars(产出)一起写进日志。
@@ -712,18 +737,18 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
             let rebuildDiag;
             if (!cfg.rebuild.enabled) {
                 // 重建被关掉 ≠ 插件静默:检索/巩固照旧,只把「生成式回忆」降级为「原文回忆」。
-                const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
-                if (!rawText) {
+                rebuilt = buildRawInjection(memories, cfg.inject.maxChars);
+                if (!rebuilt) {
                     if (obsLog)
                         obsLog.log({ ...logBase(), error: '重建已关闭且原文碎片为空,跳过注入' });
                     return decision;
                 }
-                rebuilt = { text: rawText, sourceIds: memories.map((m) => m.id) };
                 rebuiltFrom = 'raw';
             }
             else if (cfg.rebuild.prefetch) {
                 const exact = takePrefetch(cacheKey);
                 if (exact) {
+                    cache = 'hit';
                     rebuilt = exact;
                     rebuiltFrom = 'prefetch';
                 }
@@ -731,14 +756,7 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                     // 上一轮后台预取若失败了,这里能读到原因(超时/模型返回空/调用报错)。
                     // 读走即删:一个键的失败只解释一次 miss,不该在后续每轮都重复报同一句。
                     const failReason = takePrefetchFailure(cacheKey);
-                    const approx = takeApproxPrefetch(cacheKey);
-                    if (approx) {
-                        rebuilt = approx;
-                        rebuiltFrom = 'prefetch';
-                        // 近似命中只是过渡:顺手为精确键排一次后台重建,下一轮就能落到第一档。
-                        schedulePrefetch(ctx, cacheKey, memories, query, cfg, logger);
-                    }
-                    else if (prefetchFallbackMode(cfg) === 'wait') {
+                    if (prefetchFallbackMode(cfg) === 'wait') {
                         // 兜底:当轮阻塞重建,但有**独立的时间预算**。
                         // timeoutMs(默认 8s)是「一次重建最多花多久」,不设等于把最坏等待直接甩给
                         // 用户(实测注入轮 p50 5.2s,每轮都这样)。这里用更短的预算换确定性:
@@ -774,11 +792,9 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                             }
                             return decision;
                         }
-                        const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
-                        if (rawText) {
-                            rebuilt = { text: rawText, sourceIds: memories.map((m) => m.id) };
+                        rebuilt = buildRawInjection(memories, cfg.inject.maxChars);
+                        if (rebuilt)
                             rebuiltFrom = 'raw-prefetch';
-                        }
                     }
                 }
             }
@@ -793,13 +809,12 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                 // 降级,而不是放弃:重建失败/超时短于抢救门槛/模型返回空,都不该让这一轮
                 // 彻底没有记忆。检索本身是成功的,碎片是真实存在的,直接按原文注入即可
                 // —— 比一段"没有记忆"的空白轮有价值得多(实测 79 轮里 6 轮落到这里)。
-                const rawText = buildRawInjectionText(memories, cfg.inject.maxChars);
-                if (!rawText) {
+                rebuilt = buildRawInjection(memories, cfg.inject.maxChars);
+                if (!rebuilt) {
                     if (obsLog)
                         obsLog.log({ ...logBase(), error: '重建返回空,跳过注入' });
                     return decision;
                 }
-                rebuilt = { text: rawText, sourceIds: memories.map((m) => m.id) };
                 rebuiltFrom = 'fallback';
             }
             const injection = buildInjectionMessage(rebuilt.text, rebuilt.sourceIds, cfg);
@@ -820,7 +835,12 @@ export function registerRecallRebuild(ctx, store, cfg, logger, namespaces, obsLo
                 messages = appendInjection(decision.messages, injection);
             }
             if (obsLog)
-                obsLog.log({ ...logBase(), rebuilt: rebuilt.text, injection: injectionKind, rebuiltFrom, truncated: rebuilt.truncated, partial: rebuilt.partial, latencyMs: Date.now() - startedAt, diag: rebuildDiag });
+                obsLog.log({
+                    ...logBase(), rebuilt: rebuilt.text.slice(0, cfg.inject.maxChars), sourceIds: rebuilt.sourceIds,
+                    injection: injectionKind, rebuiltFrom,
+                    truncated: rebuilt.truncated || rebuilt.text.length > cfg.inject.maxChars,
+                    partial: rebuilt.partial, diag: rebuildDiag,
+                });
             // 必须展开 decision:startsRequestSeries 等字段由宿主/其它监听器设置,
             // 只返回 { kind, messages } 会把它们丢掉(宿主文档明确要求 spread)。
             return { ...decision, messages };

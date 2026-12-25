@@ -106,10 +106,43 @@ try {
   await flushRecallPrefetch();
   assert.equal(calls, 4);
   extra = true;
+  assert.match(await next('other'), /骑车/);
+  assert.equal(events.at(-1).rebuiltFrom, 'raw-prefetch');
+  await flushRecallPrefetch();
   await next('other');
   assert.equal(events.at(-1).rebuiltFrom, 'prefetch');
   await flushRecallPrefetch();
-  console.log('ok   同 ID 改口、移除依据、跨 agent 缓存隔离、候选增量复用');
+  console.log('ok   同 ID 改口、移除依据、跨 agent 缓存隔离、新增依据后重建并复用');
+
+  // Retrieval order is not a fact's date. Test across separate real consolidation runs.
+  const facts = database();
+  async function observe(id, city, date) {
+    const content = '用户住在' + city + '。';
+    facts.addPending([{id, userKey:null, content, evidenceAt:Date.parse(date)}],50);
+    await runConsolidation(model(()=>output(content)),null,facts,opts,logger);
+    assert.equal(facts.pending().length,0);
+  }
+  await observe('one','杭州','2026-01-01');
+  await observe('two','成都','2026-03-01');
+  await observe('one','杭州','2026-01-01');
+  await observe('other','苏州','2026-02-01');
+  const current = () => facts.list().filter(m=>m.status==='active').map(m=>m.content);
+  assert.deepEqual(current(),['用户住在成都。']);
+  const oldQuery = [record('one','用户住在杭州。')];
+  const user = [{source:{kind:'user'},content:[{type:'text',text:'我现在住在哪里？'}]}];
+  let preStep;
+  registerRecallRebuild({on:(_,fn)=>{preStep=fn;}},{ok:true,search:()=>oldQuery},Config({rebuild:{enabled:false}}),logger,undefined,undefined,facts);
+  const injection = await preStep({messages:user},async()=>({kind:'enter',messages:user}));
+  assert.match(injection.messages.at(-1).content[0].text,/成都/);
+  assert.doesNotMatch(injection.messages.at(-1).content[0].text,/杭州/);
+  assert.equal(facts.pending().length,0);
+  await observe('three','杭州','2026-05-01');
+  assert.deepEqual(current(),['用户住在杭州。']);
+  const sameBatch = database();
+  sameBatch.addPending([{id:'test',userKey:null,content:'记录中有两次搬家，时间顺序不详'}],50);
+  await runConsolidation(model(()=> JSON.stringify({memories:['用户住在杭州','用户住在成都'].map(content=>({content,type:'stable-fact'}))})),null,sameBatch,opts,logger);
+  assert.deepEqual(sameBatch.list().map(m=>m.status),['active','active']);
+  console.log('ok   旧证据回放、跨轮次搬家、迁回原址和同批无日期冲突');
 
   const logDir = join(root, 'audit');
   const stats = new RebuildLogger({ logDir, enabled: true, includeFragments: false, logger });
@@ -133,3 +166,6 @@ try {
   await flushRecallPrefetch();
   fs.rmSync(root, { recursive: true, force: true });
 }
+
+// Also exercised by the Node 22/24 CI lifecycle step.
+await import('./eval-dialogue.mjs');

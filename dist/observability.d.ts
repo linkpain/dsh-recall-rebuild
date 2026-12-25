@@ -1,5 +1,26 @@
 import type { LoggerLike } from './store.js';
+export type CacheState = 'hit' | 'miss' | 'off' | 'unused';
+export interface RecallDetail {
+    ts: string;
+    round: number;
+    cache: CacheState;
+    mode: NonNullable<RebuildLogEntry['rebuiltFrom']> | 'none';
+    latencyMs: number;
+    candidates: {
+        source: string;
+        supplied: boolean;
+        text?: string;
+    }[];
+    preview: 'visible' | 'off' | 'private';
+    query?: string;
+    result?: string;
+    partial: boolean;
+    truncated: boolean;
+    reason?: string;
+}
 export interface RebuildLogEntry {
+    cache?: CacheState;
+    sourceIds?: string[];
     ts: string;
     round: number;
     userKey: string | null;
@@ -77,6 +98,10 @@ export declare class RebuildLogger {
     private readonly includeFragments;
     private readonly logger;
     private roundNo;
+    private readonly previewText;
+    private latest;
+    /** 独立于日志开关，永远不回读历史文件。 */
+    lastRecall(): RecallDetail | null;
     private stats;
     private lastStatsWrite;
     private readonly statsIntervalMs;
@@ -89,6 +114,7 @@ export declare class RebuildLogger {
         enabled: boolean;
         statsEnabled?: boolean;
         includeFragments: boolean;
+        previewText?: boolean;
         logger: LoggerLike;
         retainDays?: number;
     });
@@ -112,6 +138,11 @@ export declare class RebuildLogger {
         partial?: boolean;
         error?: string;
         fragments?: string[];
+        sourceIds?: string[];
+        origins?: string[];
+        cache?: CacheState;
+        privateTurn?: boolean;
+        searchQuery?: string;
         /** 重建计时诊断(ttftMs/genMs/chars),只有当轮真的走了阻塞重建时才有。 */
         diag?: {
             ttftMs?: number;

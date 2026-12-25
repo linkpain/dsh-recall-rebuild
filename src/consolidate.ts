@@ -30,6 +30,7 @@ import {
   type ConsolidatedStore,
   type ConsolidatedType,
 } from './consolidated.js';
+import { factRelation, preferCurrent, sameStatement } from './facts.js';
 import { resolveModelRoute } from './rebuild.js';
 
 const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的日常对话助手。
@@ -43,8 +44,8 @@ const CONSOLIDATE_SYSTEM = `你是长期记忆巩固器,服务于一位用户的
 2. 每条内容用一句稳定、自然的中文陈述,不要列点、不要解释。
 3. type 取值:stable-fact(稳定事实)/ pattern(行为规律)/ preference(偏好)/
    relationship(人物关系)/ mood(情绪基调)。
-4. 最多输出 3 条。
-   同一主题的多条碎片必须**合并成一条更完整的陈述**,不要一条碎片一条记忆:
+4. 最多输出 3 条。区分人物与可以并存的事实，保留否定词。没有时间证据时不要猜测新旧。
+   只有相互一致、描述同一事实的碎片才合并。不同人物和并存的事实分别陈述。
    宁可 1 条覆盖 5 条碎片,也不要 3 条各覆盖 1 条。合并后仍要保留各自的关键限定
    (时间、程度、对象),信息量比碎片条数重要。
 5. 只输出一个 JSON 对象,格式:{"memories":[{"type":"preference","content":"..."}]}
@@ -238,7 +239,8 @@ async function consolidateOnce(
   // 与已有条目几乎重复的产出 → 不新建,改为强化那条已有记忆
   const reinforceIds: string[] = [];
   let reinforced = 0;
-  for (const frags of clusters) {
+  for (const cluster of clusters) {
+    const frags = preferCurrent(cluster, f => f.evidenceAt);
     if (frags.length === 0) continue;
     let text: string;
     try {
@@ -263,7 +265,7 @@ async function consolidateOnce(
       // 显式空数组表示模型判定没有稳定记忆，格式错误则保留重试。
       try {
         const result = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? '');
-        if (Array.isArray(result?.memories) && !result.memories.length) completed.push(...frags);
+        if (Array.isArray(result?.memories) && !result.memories.length) completed.push(...cluster);
       } catch { /* 保留未确认的碎片 */ }
       continue;
     }
@@ -274,15 +276,31 @@ async function consolidateOnce(
     // 本簇本轮「观察到的」条目 = 新产出的 + 被强化的旧条目。联想边只以它们为端点。
     const clusterObserved = new Set<string>();
     for (const p of parsed) {
+      // 取原始事实时间；一个簇内不相干的新碎片不能让旧事实变新。
+      const support = frags.filter(f => sameStatement(f.content, p.content));
+      const dates = support.flatMap(f => f.evidenceAt === undefined ? [] : [f.evidenceAt]);
+      const evidenceAt = dates.length ? Math.max(...dates) : undefined;
+      const prior = consolidated.list().filter(m => m.userKey === userKey && m.type === p.type);
+      // 旧原文回流不能重新创建已被取代的事实。只有更新的证据能再次改口。
+      if (prior.some(m => {
+        if (m.status === 'superseded') {
+          if (!sameStatement(m.content, p.content)) return false;
+          const replacement = m.supersededBy ? consolidated.get(m.supersededBy) : undefined;
+          return !!replacement && (evidenceAt === undefined || evidenceAt <= (replacement.evidenceAt ?? m.supersededAt ?? 0));
+        }
+        return m.evidenceAt !== undefined && (evidenceAt ?? -Infinity) < m.evidenceAt &&
+          factRelation(m.content, p.content) === 'conflict';
+      })) continue;
       // 同一件事又被观察了一次:强化旧条目(置信度上调),而不是再造一条近义重复
       const twin = findTwin(
         p.content,
         p.type as ConsolidatedType,
         userKey,
-        consolidated.list(),
+        prior,
         opts.reinforceThreshold,
       );
       if (twin) {
+        if (evidenceAt !== undefined && evidenceAt > (twin.evidenceAt ?? -Infinity)) twin.evidenceAt = evidenceAt;
         reinforceIds.push(twin.id);
         clusterObserved.add(twin.id);
         reinforced += 1;
@@ -295,7 +313,7 @@ async function consolidateOnce(
         userKey,
         type: p.type as ConsolidatedType,
         content: p.content,
-        sourceIds,
+        sourceIds, evidenceAt,
         // 碎片数决定基准,证据支撑度决定加减:同样是 1 条碎片,原样复述比概括
         // 到失焦的更可信。不加这一项,置信度就只是碎片计数器的换皮。
         confidence: calcConfidence(frags.length, evidenceSupport(frags.map((f) => f.content), p.content)),
@@ -310,7 +328,7 @@ async function consolidateOnce(
       produced = true;
     }
     consolidated.upsertMany(fresh);
-    completed.push(...frags);
+    completed.push(...cluster);
     // 联想扩散(按簇连边):只有「同一簇」的条目才互为联想,跨簇的两条只是同一轮里
     // 碰巧一起被巩固,并无语义关联,连上就是噪音。
     //

@@ -48,7 +48,7 @@ const PAIRS = [
   { old: '用户的女朋友叫小雅', fresh: '用户的女朋友叫小雨', label: 'supersede' },
   { old: '用户每天早上七点起床跑步五公里', fresh: '用户每天早上六点起床跑步五公里', label: 'supersede' },
   { old: '用户的室友叫小李,是个夜班护士', fresh: '用户的室友叫小王,是个夜班护士', label: 'supersede' },
-  { old: '用户对芒果过敏', fresh: '用户对花生过敏', label: 'supersede' },
+  { old: '用户对芒果过敏', fresh: '用户对花生过敏', label: 'distinct' },
   { old: '用户的生日是十月二十三号', fresh: '用户的生日是十一月二十三号', label: 'supersede' },
   { old: '用户养了一只叫煤球的黑色英短猫', fresh: '用户养了一只叫煤球的橘色英短猫', label: 'supersede' },
   { old: '用户的电脑是 MacBook Pro 14 寸', fresh: '用户的电脑是 MacBook Air 13 寸', label: 'supersede' },
@@ -66,17 +66,19 @@ const PAIRS = [
   // —— 不同事实:必须共存 ——
   { old: '用户住在杭州', fresh: '用户养了一只叫煤球的猫', label: 'distinct' },
   { old: '用户对芒果过敏', fresh: '用户的女朋友对芒果过敏', label: 'distinct' },
-  // —— 字面判不出来的:同一模板换了值,但两个值可以共存 ——
-  // 「喜欢冰美式」和「喜欢手冲咖啡」不互斥,「室友叫小李」和「同事叫小李」也不互斥。
-  // 要判「换的这个值是不是把旧的顶掉了」,需要知道槽位是不是单值(住址、生日、手机号
-  // 是单值;喜好、熟人名字可以多值),那是语义知识,字面相似度给不出来。
-  // 这类样本单列,不参与评分,也不假装解决了。
-  { old: '用户喜欢喝冰美式', fresh: '用户喜欢喝手冲咖啡', label: 'ambiguous' },
+  // 可并存的对象、关系和偏好也必须计入误杀率。
+  { old: '用户养了一只猫', fresh: '用户养了一只狗', label: 'distinct' },
+  { old: '用户养了一只叫煤球的猫', fresh: '用户养了一只叫橘子的猫', label: 'distinct' },
+  { old: '用户的手机是 iPhone 15', fresh: '用户的手机是 iPhone 15 Pro', label: 'supersede' },
+  { old: '用户喜欢咖啡', fresh: '用户不喜欢咖啡', label: 'supersede' },
+  { old: '用户的妈妈住在苏州', fresh: '用户的爸爸住在苏州', label: 'distinct' },
+  { old: '用户以前住在昆明', fresh: '用户住在昆明', label: 'distinct' },
+  { old: '用户喜欢喝冰美式', fresh: '用户喜欢喝手冲咖啡', label: 'distinct' },
   { old: '用户的妈妈住在杭州', fresh: '用户住在杭州', label: 'distinct' },
   { old: '用户每天早上七点起床跑步', fresh: '用户每天睡前要刷半小时手机', label: 'distinct' },
   { old: '用户在字节跳动做后端开发', fresh: '用户在字节跳动做前端开发', label: 'supersede' },
-  { old: '用户的室友叫小李', fresh: '用户的同事叫小李', label: 'ambiguous' },
-  { old: '用户讨厌冬天', fresh: '用户讨厌开会', label: 'ambiguous' },
+  { old: '用户的室友叫小李', fresh: '用户的同事叫小李', label: 'distinct' },
+  { old: '用户讨厌冬天', fresh: '用户讨厌开会', label: 'distinct' },
   { old: '用户想换工作,正在投简历', fresh: '用户已经换到新公司了', label: 'supersede' },
   { old: '用户不会游泳', fresh: '用户已经学会游泳了', label: 'supersede' },
 ];
@@ -92,7 +94,7 @@ let supTP = 0, supFP = 0, supFN = 0;
 let twTP = 0, twFP = 0, twFN = 0;
 const supMiss = [];
 const twMiss = [];
-const ambiguousHit = [];
+
 PAIRS.forEach((p, i) => {
   const existing = [supMem(i, p)];
   const fresh = [{ id: `f${i}`, type: 'stable-fact', content: p.fresh, userKey: null }];
@@ -104,8 +106,6 @@ PAIRS.forEach((p, i) => {
   } else if (p.label === 'twin') {
     if (twinned) twTP += 1; else { twFN += 1; twMiss.push(`重复观察未识别: ${p.old} → ${p.fresh} (score ${supersedeScore(p.old, p.fresh).toFixed(2)})`); }
     if (superseded) { supFP += 1; supMiss.push(`重复观察被当成改口覆盖: ${p.old} → ${p.fresh}`); }
-  } else if (p.label === 'ambiguous') {
-    if (superseded) ambiguousHit.push(`${p.old} → ${p.fresh}`);
   } else {
     if (superseded) { supFP += 1; supMiss.push(`无关事实被误判改口: ${p.old} → ${p.fresh} (score ${supersedeScore(p.old, p.fresh).toFixed(2)})`); }
     if (twinned) { twFP += 1; twMiss.push(`无关事实被误判重复: ${p.old} → ${p.fresh}`); }
@@ -121,16 +121,11 @@ const supM = prf(supTP, supFP, supFN);
 const twM = prf(twTP, twFP, twFN);
 
 console.log('\n巩固层评测\n');
-console.log('  A. 标注对判定(改口 12 / 重复观察 10 / 无关 5 / 字面不可判定 3)');
+console.log('  A. 改口、重复观察与并存事实，共 ' + PAIRS.length + ' 对');
 console.log(`     改口覆盖  P=${pct(supM.p)}  R=${pct(supM.r)}  F1=${pct(supM.f)}`);
 console.log(`     重复强化  P=${pct(twM.p)}  R=${pct(twM.r)}  F1=${pct(twM.f)}`);
 if (supMiss.length) console.log('     改口侧偏差:\n' + supMiss.map((s) => '       - ' + s).join('\n'));
 if (twMiss.length) console.log('     强化侧偏差:\n' + twMiss.map((s) => '       - ' + s).join('\n'));
-if (ambiguousHit.length) {
-  console.log('     字面不可判定、当前实现判成改口的(已知边界):\n' +
-    ambiguousHit.map((s) => '       - ' + s).join('\n'));
-}
-
 // 误判代价不对称:把仍然为真的记忆藏起来(FP)比漏判一条改口(FN)更糟
 check('改口覆盖在可判定样本上无误杀', supFP === 0, `FP=${supFP}`);
 check('改口覆盖召回率 ≥ 70%', supM.r >= 0.7, pct(supM.r));

@@ -47,12 +47,11 @@ export interface RebuildOptions {
      */
     ttfbTimeoutMs: number;
     /**
-     * 下一轮预取:重建在后台算好、下一轮直接注入,pre-step 不再等 LLM。
-     * 代价是记忆滞后一轮;false = 退回当轮阻塞式重建(记忆当轮可见,但要等 LLM)。
+     * 后台预取，仅在问题和依据完全匹配时复用。关闭则当轮等待模型。
      */
     prefetch: boolean;
     /**
-     * 预取未命中(精确键与近似键都没有)时怎么办。
+     * 预取未命中时怎么办。
      * 'raw'  = 0 等待,直接用本轮检索到的原文碎片注入,同时后台为下一轮预取(默认);
      * 'wait' = 当轮阻塞重建,最多等 prefetchFallbackTimeoutMs;
      * 'skip' = 不注入,只排后台预取。
@@ -110,6 +109,8 @@ export interface UserIsolationOptions {
 }
 /** 重建质量可观测选项。 */
 export interface ObservabilityOptions {
+    /** 设置页仅在内存中保留最近一次桌面回忆的正文。 */
+    previewText: boolean;
     /** 每轮重建审计日志开关(JSON Lines,按天滚动)。 */
     logEnabled: boolean;
     /** 日志目录;空 = <DSH_HOME>/recall-rebuild/logs。 */
@@ -348,12 +349,14 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         sourceTagPattern: Schema<string, string, "defined">;
     }>>, "defined">;
     observability: Schema<Schemastery.ObjectS<NoInfer<{
+        previewText: Schema<boolean, boolean, "defined">;
         logEnabled: Schema<boolean, boolean, "defined">;
         logDir: Schema<string, string, "defined">;
         includeFragments: Schema<boolean, boolean, "defined">;
         statsEnabled: Schema<boolean, boolean, "defined">;
         retainDays: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
+        previewText: Schema<boolean, boolean, "defined">;
         logEnabled: Schema<boolean, boolean, "defined">;
         logDir: Schema<string, string, "defined">;
         includeFragments: Schema<boolean, boolean, "defined">;
@@ -495,12 +498,14 @@ export declare const recallRebuildSchema: Schema<Schemastery.ObjectS<NoInfer<{
         sourceTagPattern: Schema<string, string, "defined">;
     }>>, "defined">;
     observability: Schema<Schemastery.ObjectS<NoInfer<{
+        previewText: Schema<boolean, boolean, "defined">;
         logEnabled: Schema<boolean, boolean, "defined">;
         logDir: Schema<string, string, "defined">;
         includeFragments: Schema<boolean, boolean, "defined">;
         statsEnabled: Schema<boolean, boolean, "defined">;
         retainDays: Schema<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
+        previewText: Schema<boolean, boolean, "defined">;
         logEnabled: Schema<boolean, boolean, "defined">;
         logDir: Schema<string, string, "defined">;
         includeFragments: Schema<boolean, boolean, "defined">;

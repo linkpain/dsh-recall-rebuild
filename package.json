@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -46,6 +46,7 @@
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node scripts/verify.mjs",
+    "test:dialogue": "node scripts/eval-dialogue.mjs",
     "test:eval": "node scripts/eval-recall.mjs",
     "test:consolidate": "node scripts/eval-consolidate.mjs",
     "test:sources": "npm run build && node scripts/verify-sources.mjs",

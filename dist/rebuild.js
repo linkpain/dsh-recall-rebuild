@@ -24,6 +24,7 @@ export function buildRebuildSystem(maxOutputChars) {
 
 硬性要求:
 1. 只使用碎片中确实存在的信息;严禁编造碎片中没有的事实、日期、人物、地点或情绪。
+优先回答本轮问题。区分不同人物、并存的偏好及新旧事实，时间不明时不要推断哪条更新。
 2. 保留时间感、场景感、人物关系与情绪基调;若碎片不含情绪,不要硬加。
 3. 用自然口语陈述,像一段回忆,不要列条目、不要用"记忆碎片""检索结果""根据记录"等字眼。
 4. 只输出回忆片段正文本身,不要解释、不要总结、不要开场白。
@@ -45,21 +46,24 @@ export function resolveModelRoute(ctx) {
 /** 组装碎片文本(遵守单条/总量字符预算,超预算截断)。 */
 function buildFragments(memories, opts) {
     const frags = [];
-    let total = 0;
+    const sourceIds = [];
+    let remaining = opts.maxTotalChars;
     for (const m of memories) {
-        const scene = m.sceneName ? `(${m.sceneName})` : '';
-        const line = `- [${m.type || '记忆'}]${scene} ${m.content}`;
-        const take = line.slice(0, opts.maxMemoryChars);
-        if (total + take.length > opts.maxTotalChars) {
-            const remain = opts.maxTotalChars - total;
-            if (remain > 40)
-                frags.push(take.slice(0, remain));
+        const scene = m.sceneName ? '(' + m.sceneName + ')' : '';
+        const header = '- [' + (m.type || '记忆') + ']' + scene + ' ';
+        const line = (header + m.content).slice(0, opts.maxMemoryChars);
+        if (line.length > remaining && remaining <= 40)
             break;
-        }
+        const take = line.slice(0, remaining);
+        if (!take.slice(header.length).trim())
+            continue;
         frags.push(take);
-        total += take.length;
+        sourceIds.push(m.id);
+        remaining -= take.length + 1;
+        if (remaining <= 0)
+            break;
     }
-    return frags;
+    return { frags, sourceIds };
 }
 async function streamText(ctx, route, system, user, opts, signal, sink, onFirstToken) {
     const stream = ctx.llm.stream({
@@ -109,7 +113,7 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
             diag.reason = 'noroute';
         return undefined;
     }
-    const frags = buildFragments(memories, opts);
+    const { frags, sourceIds } = buildFragments(memories, opts);
     if (frags.length === 0) {
         if (diag)
             diag.reason = 'empty';
@@ -166,8 +170,8 @@ export async function rebuildMemory(ctx, memories, query, opts, signal, logger, 
             ? `${source.slice(0, Math.max(1, opts.maxOutputChars - TRUNCATE_HINT.length))}${TRUNCATE_HINT}`
             : source;
         return partial
-            ? { text, sourceIds: memories.map((m) => m.id), truncated, partial: true }
-            : { text, sourceIds: memories.map((m) => m.id), truncated };
+            ? { text, sourceIds, truncated, partial: true }
+            : { text, sourceIds, truncated };
     };
     try {
         const streamed = await streamText(ctx, route, buildRebuildSystem(opts.maxOutputChars), user, opts, ac.signal, sink, onFirstToken);

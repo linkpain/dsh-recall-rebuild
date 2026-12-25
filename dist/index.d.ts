@@ -61,12 +61,14 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         sourceTagPattern: import("@deepseek-ai/schemastery").default<string, string, "defined">;
     }>>, "defined">;
     observability: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
+        previewText: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logDir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         includeFragments: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         statsEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         retainDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
+        previewText: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logDir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         includeFragments: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
@@ -208,12 +210,14 @@ export declare const Config: import("@deepseek-ai/schemastery").default<Schemast
         sourceTagPattern: import("@deepseek-ai/schemastery").default<string, string, "defined">;
     }>>, "defined">;
     observability: import("@deepseek-ai/schemastery").default<Schemastery.ObjectS<NoInfer<{
+        previewText: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logDir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         includeFragments: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         statsEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         retainDays: import("@deepseek-ai/schemastery").default<number, number, "defined">;
     }>>, Schemastery.ObjectT<NoInfer<{
+        previewText: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logEnabled: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         logDir: import("@deepseek-ai/schemastery").default<string, string, "defined">;
         includeFragments: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;

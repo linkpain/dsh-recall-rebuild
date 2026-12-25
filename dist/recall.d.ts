@@ -66,10 +66,7 @@ export declare function buildRecallQuery(messages: MsgLike[] | undefined, cfg: R
  * 于是默认改成 'raw'(0 等待 + 原文直出),同时保留 'wait'/'skip' 给愿意换的人。
  */
 export declare function prefetchFallbackMode(cfg: RecallRebuildConfig): 'raw' | 'wait' | 'skip';
-export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null, scope?: string): string;
-/** 只在候选增加且旧依据完整保留时复用。编辑、删除或过滤掉任何依据均需重建。 */
-export declare const PREFETCH_APPROX_TTL_MS: number;
-export declare const PREFETCH_APPROX_OVERLAP = 0.2;
+export declare function prefetchKey(memories: MemoryRecord[], userKey: string | null, scope?: string, query?: string): string;
 /** 等所有在飞的预取落定(测试与优雅关闭用;生产链路不等它)。 */
 export declare function flushRecallPrefetch(): Promise<void>;
 /** 取一个键上次预取的失败原因(没有则 undefined)。 */

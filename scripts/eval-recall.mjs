@@ -401,20 +401,17 @@ if (after.recall <= before.recall) {
   console.error('失败:新分词的 recall@5 未超过旧分词,改动可能未生效');
   process.exit(1);
 }
-// 回归闸门:改动前锁 0.55(当前实测 0.625),留 7 个点余量给 fixture 微调,
-// 但任何把中文召回打回「几乎全靠单字」的改动都会掉到线下。
-const MIN_RECALL = Number(process.env.EVAL_MIN_RECALL ?? 0.65);
+// 固定 40 条题目，所有路径至少保住 32 条命中；另以 MRR 防止把目标推到末位。
+for (const result of [after, generic, palace, dshMemory]) {
+  if (result.mrr < 0.65) throw Error(result.label + ' MRR@5 below 0.65');
+}
+const MIN_RECALL = Number(process.env.EVAL_MIN_RECALL ?? 0.8);
 if (after.recall < MIN_RECALL) {
   console.error('');
   console.error('失败:recall@5 ' + pct(after.recall) + ' 低于回归闸门 ' + pct(MIN_RECALL));
   process.exit(1);
 }
-// 通用源单列闸门:它和 prime 走不同打分路径,不能用 prime 的成绩替它担保。
-// 历史上这里比 prime 低 22 个点(47.5%),因为通用源只有「命中词数」一条通道,
-// 2-gram 全落空时彻底失明。补齐单字覆盖 + 字符 n-gram 语义 + RRF 融合 + 语义精排
-// 之后,通用源追平 prime(70.0%/MRR 0.615),闸门随之抬到与 prime 同级 ——
-// 从此任何一侧退化都会被同一个数字看住。
-const MIN_GENERIC = Number(process.env.EVAL_MIN_GENERIC ?? 0.65);
+const MIN_GENERIC = Number(process.env.EVAL_MIN_GENERIC ?? 0.8);
 if (generic.recall < MIN_GENERIC) {
   console.error('');
   console.error('失败:通用源 recall@5 ' + pct(generic.recall) + ' 低于回归闸门 ' + pct(MIN_GENERIC));
@@ -423,7 +420,7 @@ if (generic.recall < MIN_GENERIC) {
 // 两个专属适配器各自单列闸门。它们解析的是不同格式(Markdown / JSON),
 // 但既然已经接入同一条打分出口,成绩就该和通用源同级;任何一侧掉队都说明
 // 「接入」只接了一半(比如正文没归一化、keywords 没当高价值字段)。
-const MIN_ADAPTER = Number(process.env.EVAL_MIN_ADAPTER ?? 0.65);
+const MIN_ADAPTER = Number(process.env.EVAL_MIN_ADAPTER ?? 0.8);
 if (palace.recall < MIN_ADAPTER) {
   console.error('');
   console.error('失败:palace recall@5 ' + pct(palace.recall) + ' 低于回归闸门 ' + pct(MIN_ADAPTER));
