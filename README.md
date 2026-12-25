@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-recall-rebuild)](https://www.npmjs.com/package/dsh-recall-rebuild)
 [![CI](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml/badge.svg)](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.16.0-339933)](https://nodejs.org/)
-[![MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
+[![MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 
 **DeepSeek Harness 的重建式回忆插件**，支持 18 种记忆源。当用户再次提起一件事，插件会从已有记忆库里找出相关片段，结合当下的问题，把散落在不同对话里的细节整理成一段回忆，交给对话模型参考。
 
@@ -444,9 +444,9 @@ node scripts/serve-sea-demo.mjs 8791 651
 
 ## 许可证
 
-本项目采用 [MIT + No Capture License（MITNC-1.1）](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)。这是一份源码可用许可证。符合条款且未被第 2 条排除的用户可以商用、修改和再分发。再分发时须保留版权声明、完整许可证及相关标识。具体条件见随附的 LICENSE 文件。
+本项目采用 [MIT 许可证](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)。你可以使用、修改、分发和商用本项目。分发软件副本或其主要部分时，请保留版权声明和许可声明。
 
-[更新日志](https://github.com/linkpain/dsh-recall-rebuild/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/linkpain/dsh-recall-rebuild/issues) · [MITNC-1.1 上游项目](https://github.com/the-shop/mitnc/tree/v1.1)
+[更新日志](https://github.com/linkpain/dsh-recall-rebuild/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/linkpain/dsh-recall-rebuild/issues)
 
 提交问题时请附上 DSH、Node.js 和插件版本、复现步骤及脱敏后的错误信息。请移除令牌、用户标识和私人记忆内容。
 
@@ -492,4 +492,4 @@ In a shared IM deployment, unassigned raw records may be visible in `auto` mode.
 
 ### License
 
-This project uses the [MIT + No Capture License (MITNC-1.1)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE). This source-available license permits commercial use, modification and redistribution subject to its terms, including the exclusions in Section 2. Keep the copyright notice, complete license and required identifiers when redistributing the work.
+This project is licensed under the [MIT License](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE). You may use, modify, and distribute the software, including commercially. Keep the copyright and permission notices in all copies or substantial portions of the software.

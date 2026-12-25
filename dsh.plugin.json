@@ -1,7 +1,7 @@
 {
   "id": "dsh-recall-rebuild",
   "name": "dsh-recall-rebuild",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "description": {
     "en": "Reconstructive recall for DeepSeek Harness. Read from 18 memory sources, combine search results, and consolidate related fragments. Explore memories and associations in 2D, 3D, Nebula or Brain Simulation and replay their growth from an empty canvas.",
     "zh": "DeepSeek Harness 回忆增强插件。只读接入 18 种记忆源，支持多库检索、语境重建和长期记忆巩固。记忆识海提供 2D、3D、星云与人脑模拟四种视图，可搜索记忆、查看联想，并从空白回放记忆积累的过程。"
@@ -11,7 +11,7 @@
     "type": "git",
     "url": "https://github.com/linkpain/dsh-recall-rebuild.git"
   },
-  "license": "LicenseRef-MITNC-1.1",
+  "license": "MIT",
   "engines": {
     "dsh": ">=0.1.0-rc.2"
   },

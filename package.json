@@ -1,6 +1,6 @@
 {
   "name": "dsh-recall-rebuild",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public",
@@ -65,7 +65,7 @@
     "recall",
     "cordis-plugin"
   ],
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "homepage": "https://github.com/linkpain/dsh-recall-rebuild",
   "repository": {
     "type": "git",
