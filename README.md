@@ -5,13 +5,27 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.16.0-339933)](https://nodejs.org/)
 [![MIT](https://img.shields.io/github/license/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 
-**DeepSeek Harness 的回忆增强插件**。它从已有记忆库里找出和当前对话相关的片段，交给模型整理成上下文。你可以在「记忆识海」中搜索一条记忆、追踪它的联想，或回放它和其他记忆一起积累的过程。
+**DeepSeek Harness 的重建式回忆插件**，支持 18 种记忆源。当用户再次提起一件事，插件会从已有记忆库里找出相关片段，结合当下的问题，把散落在不同对话里的细节整理成一段回忆，交给对话模型参考。
 
-[安装](#安装) · [四种视图](#记忆识海) · [记忆源](#支持的记忆源) · [配置](#配置项) · [命令](#管理长期记忆) · [常见问题](#常见问题) · [English](#english-overview)
+[安装](#安装) · [回忆重建](#回忆重建) · [睡眠巩固](#睡眠巩固与联想扩散) · [验证效果](#如何验证重建效果) · [记忆识海](#记忆识海) · [记忆源](#支持的记忆源) · [配置](#配置项) · [命令](#管理长期记忆) · [常见问题](#常见问题) · [English](#english-overview)
 
-[![四种视图的成长对比。每一行依次显示 5、80、260、651 条记忆，四行分别为 2D、3D、星云和人脑模拟](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)
+## 一次回忆是怎样发生的
 
-*从左往右看，同一批模拟记忆从 5 条增加到 80、260、651 条。点击图片可查看原图。*
+> **用户这次问**　周六想再带豆包去湖边，还走上次那条路吗？
+
+| 阶段 | 示意内容 |
+| --- | --- |
+| 原始记忆片段 | ① 豆包是我家的狗。<br>② 上次在湖边，露天音响一响，豆包就躲到了长椅下。<br>③ 后来绕到北岸，那边安静，它才肯出来跑。 |
+| 插件重建的上下文 | 上回带家里的狗豆包去湖边，它一听到露天音响就躲到了长椅下。绕到安静的北岸后，它才肯出来跑。 |
+| 模型回复示例 | 这次可以直接从北岸开始走。上回那边安静些，豆包也愿意跑。 |
+
+这个虚构示例展示了重建成功时的效果。插件提供上次出行的细节，周六怎么走由对话模型建议。默认开启后台预取，**没有可复用的重建结果时，通常会先注入原文**。
+
+| 功能 | 解决的问题 | 在哪里看 |
+| --- | --- | --- |
+| **回忆重建** | 当前对话需要哪些过往细节，怎样把它们连起来？ | 设置 → 回忆重建 → 运行统计 |
+| **睡眠巩固** | 哪些观察值得长期保留，旧说法改了怎么办？ | `/recall-rebuild list` 和「巩固记忆」 |
+| **记忆识海** | 一条记忆关联了什么，记忆怎样逐渐积累？ | 侧边栏 → 记忆识海 · [四种视图成长对比](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png) |
 
 ## 安装
 
@@ -23,15 +37,142 @@
 dsh plugin --profile desktop add dsh-recall-rebuild
 ```
 
-1. 完全退出并重新打开 DSH。在侧边栏进入 **记忆识海**，先看「原始记忆」。
-2. 搜索一个你记得提过的关键词。悬停查看内容，点击节点突出与它相连的记忆。
-3. 点击右下角的 **回放**。将时间轴拖回最左端可以重新从空白开始，拖到最右端显示全部已载入的记忆。
+1. 完全退出并重启 DSH。在支持斜杠命令的界面输入 `/recall-rebuild sources`，确认至少探测到一个可读库。
+2. 在 **设置 → 回忆重建** 记下当前统计。回到对话，问一个需要借助旧记录才能回答的问题，再看「有命中」「重建成功」和「注入成功」的变化。[三个数字分别代表什么？](#如何验证重建效果)
+3. 在侧边栏打开 **记忆识海**，搜索刚才提到的关键词。先看「原始记忆」，完成一次巩固后再切换到「巩固记忆」，比较内容和联想。
 
-若面板为空，在支持斜杠命令的界面输入 `/recall-rebuild sources`，核对插件检测到了哪些记忆库。新安装时「巩固记忆」可能还没有内容。
+对话中的回忆会自动触发，识海面板可以一直关闭。检索直接读取来源库，模型重建和巩固会使用 DSH 配置的模型额度。
+
+## 回忆重建
+
+### 工作原理
+
+当本轮有新的用户消息时，插件在 `agent/pre-step` 阶段准备上下文。整个流程有两条路径，一条服务当前对话，另一条把本次找到的片段留给之后的巩固。
+
+```mermaid
+flowchart TD
+    A["新消息与最近对话"] --> B["排除之前注入的回忆，构造查询"]
+    B --> C["检索原始记忆库，融合多路结果"]
+    C --> D["按用户归属过滤"]
+    D -->|有可用片段| E["合并相关的长期记忆与联想"]
+    D -->|没有可用片段| H["对话模型生成回复"]
+    E --> F["使用预取结果、当轮重建或原文"]
+    F -->|有可注入的内容| G["在消息批次末尾加入记忆上下文"]
+    F -->|跳过本轮注入| H
+    G --> H
+    D -. 保留通过过滤的片段 .-> I["待巩固队列"]
+    I --> J["按用户和主题聚类，提炼长期记忆"]
+    J -. 后续对话 .-> E
+```
+
+**先找到相关的片段。** 插件先排除自己和能识别的其他记忆插件注入的内容，再取最近 8 条消息构造查询，避免上轮回忆反复成为下轮检索词。`source: auto` 会同时查询探测到的记忆库，按各库的结果排名融合并去重。
+
+**再决定哪些内容值得带进这次对话。** 通过用户归属过滤后，插件用这些片段匹配巩固记忆。默认最多取 5 条原始候选，启用巩固时还可补入最多 4 条直接相关的长期记忆和 1 条联想。合并排序会考虑时效，30 天后时效权重降到一半并保持这个下限。同一插件实例、agent 和用户在 30 分钟内用过的记忆会给新候选让位，仍然有机会入选。
+
+**最后重建并注入。** 插件调用 DSH 配置的默认模型，传入当前话题、片段内容以及可用的类型和场景信息。提示词要求合并重复描述，保留有依据的时间、人物关系和情绪。片段没有提到的日期、地点或情绪不应补写。生成文本仍可能出错，核对事实时可以查看原文和来源 ID。
+
+<details>
+<summary>查看上例对应的注入格式，以及和其他记忆插件共用时的行为</summary>
+
+下面省略了宿主消息的外层结构，记忆 ID 为示例值。
+
+```text
+<reconstructed-memory>
+上回带家里的狗豆包去湖边，它一听到露天音响就躲到了长椅下。绕到安静的北岸后，它才肯出来跑。
+</reconstructed-memory>
+(记忆依据: m01, m02, m03)
+```
+
+插件用 `source.kind = plugin:recall-rebuild` 标记消息，默认附带最多 8 个依据 ID。新注入追加在消息批次末尾，保留已有历史前缀，便于宿主复用提示词缓存。`inject.strategy: replace` 只在同一批次已有本插件的注入时原位替换，其他插件的消息保留。`append` 则始终追加。
+
+原文回退和模型重建使用相同的外层标签。要判断这次实际走了哪条路径，请查看日志里的 `rebuiltFrom`。
+
+</details>
+
+### 怎么选择重建时机
+
+默认配置先查预取缓存。命中就使用已有的重建片段，未命中时由 `rebuild.prefetchFallbackMode` 决定本轮行为。下面的设置都写在 `rebuild` 下。
+
+| 你希望的效果 | 配置 | 本轮拿到的内容 |
+| --- | --- | --- |
+| 尽快回复，同时保留记忆依据 | `prefetch: true`、`prefetchFallbackMode: raw`（默认） | 未命中时先注入去重、分组和限长后的原文，后台同时重建 |
+| 缓存未命中时也愿意短暂等待 | `prefetch: true`、`prefetchFallbackMode: wait` | 尝试当轮重建，默认最多等 3.5 秒，无可用结果时回退到原文 |
+| 可以接受本轮没有回忆 | `prefetch: true`、`prefetchFallbackMode: skip` | 未命中时只安排后台重建，本轮跳过注入 |
+| 每轮都按当前问题重新整理 | `prefetch: false` | 有可用候选时等待当轮重建，受首字和总超时限制 |
+| 只使用检索原文 | `enabled: false` | 关闭生成式重建，保留检索和原文注入。睡眠巩固由 `consolidate.enabled` 单独控制 |
+
+**预取怎样避免复用过时内容？** 缓存按插件实例、agent、用户和记忆版本区分。完全匹配的结果可复用 30 分钟。如果只是新增了部分依据，20 分钟内的旧结果也可能临时复用，但旧依据必须全部保留、内容未变，且至少覆盖当前候选的 20%。此时插件会按新候选再安排一次重建。例如，第一次只找到了音响和长椅的记录，第二次才找到北岸那条，缓存里的回忆可能暂时还没提到北岸。如果原依据被移除或内容改变，对应的旧结果就不能再复用。
+
+**为什么有时只看到半段回忆？** 默认从请求发出到首字最多等 4 秒，总超时为 8 秒，首字等待计入总时长。当轮重建超时且已有至少 60 个字符时，可以保留这部分文字。没有可用文本时，插件尝试注入原文。模型路由缺失也可能导致原文回退。
+
+### 中文检索与多库融合
+
+比如库里存的是「周末常去湖边遛狗」，这次只问「湖边」。整句中文可能被全文索引当成一个词元。插件会拆出「周末」「湖边」「遛狗」这样的相邻字符组合，让短查询也有机会找到长句。
+
+- `prime` 结合严格和宽松的全文检索、LIKE 覆盖度、单字覆盖及字符 n-gram 余弦相似度。通用源在内存中做词元、单字和字符片段匹配。
+- 多路结果按倒数排名融合（RRF），再对靠前的候选做相似度重排。即使各库的打分尺度不同，也可以按候选在各自结果中的名次合并。
+- 字符相似度对完全换说法的句子仍可能漏检。`memory-vector` 有兼容的 `.vec` 文件时，还可以使用来源插件已生成的向量扩展候选。插件本身无需单独部署向量模型。
+
+## 睡眠巩固与联想扩散
+
+**回忆重建整理的是这一次对话要用的上下文，睡眠巩固维护的是以后还能用到的长期记忆。** 例如，用户多次提起豆包对音响的反应，巩固层可以把这几次观察归到同一主题。之后再聊到遛狗时，相关条目就有机会随原始片段一起被召回。
+
+1. **积累。** 检索命中并通过用户过滤的片段进入 `pending.json`。默认每小时检查一次，距上次巩固满 8 小时后，积累 40 条片段或最早的片段等待满 12 小时即可触发。
+2. **整理。** 插件按用户划分片段，在同一用户内按主题聚类，交给模型提炼事实、行为模式、偏好、关系或情绪。结果保存到 `memories.json`，成功保存后才从队列确认已处理的片段，失败的部分留待重试。
+3. **建立联想。** 同簇条目可以建立联想，新旧条目也可按相似度跨轮连接。联想保存在 `links.json`。召回时优先考虑直接相关的条目，再沿较强的联想向外找，最多两跳。未强化的联想权重每 30 天减半。
+
+| 后续发生了什么 | 巩固记忆怎样变化 |
+| --- | --- |
+| 同一件事又说了一遍 | 高度重复的观察可强化已有条目，置信度增加 0.10。直接召回命中增加 0.02，最高为 0.95 |
+| 用户明确改口 | 例如从「我住在杭州」改为「我现在住在成都」。识别为替代关系后，旧条目标为 `superseded`，不再参与注入或联想扩散 |
+| 一段时间没有提起 | 记录可从 `active` 进入 `dormant`。基准窗口为 30 天，置信度较高的条目保留更久 |
+| 又有相关证据 | 休眠记录可以重新激活。已被替代的旧记录不会仅靠相似度自动恢复 |
+
+数据默认保存在 `$DSH_HOME/recall-rebuild/consolidated/`。休眠会保留条目，超出 `consolidate.maxEntries` 的存储上限则可能淘汰低分条目及联想。使用[管理命令](#管理长期记忆) 可以检查或修正结果。
+
+## 如何验证重建效果
+
+打开 **设置 → 回忆重建 → 运行统计**。统计默认跨重启累积，观察一轮对话前后的差值，就能判断这轮走了哪条路径。
+
+| 统计变化 | 能说明什么 |
+| --- | --- |
+| 「有命中」增加 | 本轮找到了可用候选。这里按轮计数，一轮命中多条也只计一次 |
+| 「注入成功」增加，「重建成功」没变 | 本轮可能使用了原文、回退内容或超时保留的部分文字 |
+| 「重建成功」增加 | 本轮实际注入了预取或当轮生成的重建结果，排除了超时残片和原文回退 |
+
+例如，默认配置第一次遇到豆包的三条记录时，可能看到「有命中」和「注入成功」各加一。等后台重建完成，后续对话再次命中这组依据时，「重建成功」才可能增加。统计能说明走了哪条路径，判断内容是否准确还要对照原文。
+
+<details>
+<summary>排查单轮效果，比较检索片段和实际注入的文字</summary>
+
+默认只记录累计统计 `stats.json`。需要排查某轮时，可把以下选项合入插件的 `config`，重启 DSH 后用测试对话复现。
+
+```yaml
+observability:
+  logEnabled: true
+  includeFragments: true
+```
+
+查看 `$DSH_HOME/recall-rebuild/logs/recall-YYYY-MM-DD.log`。每行是一条 JSON 记录。
+
+| 想确认的事 | 查看字段 |
+| --- | --- |
+| 有没有找到正确的记忆 | `query`、`hitCount`、`memoryIds`、`fragments` |
+| 重建是否合并了重复信息，有没有添加原文没有的事实或情绪 | 对照 `fragments` 和 `rebuilt`，留意日志中的文本可能被截短 |
+| 这轮用了哪种内容 | `rebuiltFrom` 为 `prefetch` 或 `inline` 表示采用模型结果。其他取值包括关闭重建的 `raw`、预取未命中的 `raw-prefetch` 和重建失败后的 `fallback` |
+| 是否注入，为什么没有完整输出 | 查看 `injection`、`error`、`partial`、`truncated`。若有 `timedOutPhase`，`ttfb` 表示等待首字超时，`gen` 表示生成中超时 |
+
+日志可能包含用户标识、问题和私人记忆。即使关闭 `includeFragments`，开启逐轮日志后仍可能记录模型重建的正文。排查结束后建议关闭逐轮日志，分享前请脱敏。
+
+</details>
 
 ## 记忆识海
 
-四种视图共享当前数据源、搜索词和回放进度。下方截图来自 v0.1.42 的实际界面，使用同一批 **651 条模拟记忆和 1,266 条联想**。点击任一截图可查看大图。
+[![四种视图的成长对比。每一行依次显示 5、80、260、651 条记忆，四行分别为 2D、3D、星云和人脑模拟](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)
+
+*从左往右看，同一批模拟记忆从 5 条增加到 80、260、651 条。点击图片可查看原图。*
+
+四种视图共享当前数据源、搜索词和回放进度。可以先选中一条记忆再切换视图，查看同一条记忆在不同布局中的位置。下方截图来自 v0.1.42 的实际界面，使用同一批 **651 条模拟记忆和 1,266 条联想**。点击任一截图可查看大图。
 
 | 2D · 查看分布 | 3D · 观察前后层次 |
 | --- | --- |
@@ -58,17 +199,6 @@ dsh plugin --profile desktop add dsh-recall-rebuild
 | 切换原始与巩固记忆 | 载入另一组记录，清除选择和搜索，回到该数据源的完整时间范围 |
 
 默认最多显示 1,200 条。超过上限时，原始层保留较新的记录，巩固层按置信度、命中次数和新鲜度选取。回放只覆盖本次载入的数据，不会恢复已经删除的记录。
-
-## 工作原理
-
-假设你在几次对话中分别提过「我喜欢冰美式」和「最近开始少喝糖」。下次问「今天点什么咖啡」时，插件会检索相关片段，让模型在当前问题下整理这两条偏好。具体回复仍由 DSH 的对话模型生成。
-
-1. **检索**。在 `agent/pre-step` 阶段读取最近的消息，排除先前注入的回忆。默认的 `source: auto` 会同时检索探测到的记忆库，按倒数排名融合（RRF）合并结果并去重。中文检索使用字符二元组等多种匹配方式。
-2. **筛选**。按已识别的用户归属过滤候选，结合当前话题、时效和近期注入情况选择片段。命中的巩固记忆可以带出一跳或两跳联想。
-3. **重建与注入**。默认开启后台预取。预取命中时直接使用已整理的片段，未命中时先注入本轮检索到的原文，并在后台准备重建结果。注入位于消息批次末尾，默认附带来源 ID。
-4. **睡眠巩固**。将检索命中的碎片分组，交给模型提炼长期记忆。重复观察可以强化旧记忆，改口可以替代旧表述。长期未命中的记忆可能休眠，之后仍可唤醒。巩固数据保存在插件自己的目录中。
-
-模型重建和巩固会使用 DSH 配置的模型额度。需要直接核对原文时，可以设置 `rebuild.enabled: false`。此时仍会检索和注入原文，巩固有独立开关。
 
 ## 支持的记忆源
 
@@ -126,7 +256,7 @@ dsh plugin --profile desktop add dsh-recall-rebuild
 
 打开 **设置 → 回忆重建** 可查看累计统计、调整常用选项或还原改动。保存后会写入 `$DSH_HOME/recall-rebuild/override.json`，重启 DSH 后生效。页面中标为「已覆盖」的选项优先于宿主配置。
 
-安装时插件会自动注册。需要调整更多选项时，在当前 profile 的 `cordis.patch.yml` 中按已有 ID 配置，避免重复插入同一个插件。下面的例子让识海首次打开时使用 3D，同时保留默认的原文回退策略。
+安装时插件会自动注册。需要调整更多选项时，在当前 profile 的 `cordis.patch.yml` 中按已有 ID 配置，避免重复插入同一个插件。下面的示例从可用的记忆库检索最多 5 条原始记录，开启后台重建和睡眠巩固。可按需省略使用默认值的字段。
 
 ```yaml
 - id: recall-rebuild
@@ -135,30 +265,18 @@ dsh plugin --profile desktop add dsh-recall-rebuild
     enabled: true
     source: auto
     rebuild:
+      enabled: true
+      maxResults: 5
+      maxOutputChars: 800
       prefetch: true
       prefetchFallbackMode: raw
+    inject:
+      includeSources: true
+    consolidate:
+      enabled: true
     sea:
       source: raw
-      view: 3d
-      depth: 0.6
-      maxNodes: 1200
 ```
-
-### 识海显示选项
-
-| 配置 | 默认值 | 作用 |
-| --- | --- | --- |
-| `sea.enabled` | `true` | 启用识海面板路由 |
-| `sea.source` | `raw` | `raw` 显示原始记忆，`consolidated` 显示巩固记忆 |
-| `sea.view` | `2d` | 配置接受 `2d`、`3d`、`nebula`。人脑模拟可在面板选择，也可用 `?view=brain` 打开 |
-| `sea.maxNodes` | `1200` | 画布上限为 50 到 3,000 条。修改此项不会删除存储中的记忆 |
-| `sea.rawLinkThreshold` | `0.12` | 原始记忆的字符 n-gram 余弦相似度门槛，调高后连线会减少 |
-| `sea.depth` | `0.6` | 3D 和人脑模拟的厚宽比。面板提供 0.42、0.60、0.85 三档 |
-| `sea.perspective` | `soft` | `soft` 为温和透视，`strong` 加强近大远小的效果 |
-| `sea.fissure` | `true` | 控制左右半球之间的间隙 |
-| `sea.autoRotate` | `false` | 3D 和人脑模拟的初始闲置自转开关。星云默认逆时针自转，1× 时每 150 秒转一圈 |
-
-视图、相机和显示选项会在浏览器本地保存。调整配置后若仍看到上一次的视角，可使用「回正」并在齿轮中调整选项。
 
 <details>
 <summary>检索、重建与注入参数</summary>
@@ -240,6 +358,22 @@ dsh plugin --profile desktop add dsh-recall-rebuild
 
 </details>
 
+### 识海显示选项
+
+| 配置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `sea.enabled` | `true` | 启用识海面板路由 |
+| `sea.source` | `raw` | `raw` 显示原始记忆，`consolidated` 显示巩固记忆 |
+| `sea.view` | `2d` | 配置接受 `2d`、`3d`、`nebula`。人脑模拟可在面板选择，也可用 `?view=brain` 打开 |
+| `sea.maxNodes` | `1200` | 画布上限为 50 到 3,000 条。修改此项不会删除存储中的记忆 |
+| `sea.rawLinkThreshold` | `0.12` | 原始记忆的字符 n-gram 余弦相似度门槛，调高后连线会减少 |
+| `sea.depth` | `0.6` | 3D 和人脑模拟的厚宽比。面板提供 0.42、0.60、0.85 三档 |
+| `sea.perspective` | `soft` | `soft` 为温和透视，`strong` 加强近大远小的效果 |
+| `sea.fissure` | `true` | 控制左右半球之间的间隙 |
+| `sea.autoRotate` | `false` | 3D 和人脑模拟的初始闲置自转开关。星云默认逆时针自转，1× 时每 150 秒转一圈 |
+
+视图、相机和显示选项会在浏览器本地保存。调整配置后若仍看到上一次的视角，可使用「回正」并在齿轮中调整选项。
+
 ## 常见问题
 
 **设置和侧边栏里找不到插件怎么办？**
@@ -254,9 +388,9 @@ dsh plugin --profile desktop add dsh-recall-rebuild
 
 面板需要至少两个不同的有效创建时间才能回放。只有一条记忆、全部记录时间相同或来源没有提供时间时，仍可查看当前视图。
 
-**如何区分检索命中、重建成功和注入？**
+**为什么识海里能搜到一条记忆，聊天时却没提起？**
 
-打开「设置 → 回忆重建」查看累计统计。检索命中表示找到了候选，重建成功表示实际采用了模型整理的完整结果。回退到原文也能完成注入。累计数据跨重启保留，升级不会重新计算历史数据。
+识海的搜索在已载入的记录中高亮匹配内容。聊天会按最近的对话检索，经过用户过滤、相关性排序和上下文长度限制。可以先看[这轮是否命中并注入](#如何验证重建效果)，再检查原文是否确实回答了当前问题。即使成功注入，对话模型也可能不会在回复中提到它。
 
 **记忆内容不准确时该怎么处理？**
 
@@ -294,7 +428,18 @@ v0.1.42 在仓库的 40 条中文测试样本中，prime、通用源、palace �
 
 ## English Overview
 
-**dsh-recall-rebuild** adds contextual recall to DeepSeek Harness. It reads existing memory stores through 18 adapters, combines search results, and uses the configured model to consolidate related fragments. The plugin writes its own records separately and leaves the original stores unchanged.
+**dsh-recall-rebuild** gives DeepSeek Harness a way to recall past conversations in context. It reads from 18 supported memory sources, combines the relevant fragments and asks the configured model to turn them into a short recollection. Your existing plugins keep capturing conversations. Their stores stay read-only to this plugin.
+
+### How recall works
+
+Imagine asking, “Should we take our dog to the lake the same way as last time?” One record mentions that the dog hid when the speakers came on. Another mentions that he started running again on the quiet north shore. The plugin can connect those details in the context it supplies to the assistant. The assistant can then suggest starting on the north shore.
+
+1. **Retrieve.** Before the model responds to a new user message, the plugin searches recent conversation topics across available stores, filters candidates by user and adds relevant consolidated memories and associations. Recently injected items yield priority to fresh evidence.
+2. **Reconstruct.** The model is asked to preserve the time, setting, relationships and feelings supported by the fragments. By default, a cache miss supplies source text immediately and schedules reconstruction in the background. Set `rebuild.prefetch` to `false` to generate a fresh recollection during the current turn, or `rebuild.enabled` to `false` to use source text only.
+3. **Inject.** The plugin appends context to the message batch with source IDs. With the default `replace` strategy, retries replace only this plugin’s earlier injection in the same batch.
+4. **Consolidate.** A background job groups related fragments per user, reinforces repeated observations and tracks changes over time. Dormant memories can return when new evidence appears. Superseded records stay out of recall.
+
+### Install and verify
 
 Install it in the same profile as your memory plugin. This example uses the desktop profile. You need DSH 0.1.0-rc.2 or later and Node.js 22.16.0 or later.
 
@@ -302,7 +447,11 @@ Install it in the same profile as your memory plugin. This example uses the desk
 dsh plugin --profile desktop add dsh-recall-rebuild
 ```
 
-Restart DSH and open **Memory Sea** (记忆识海). Start with raw records, then switch to consolidated memories after the first consolidation run. Use search to highlight entries and select a node to inspect its connections.
+Restart DSH and use `/recall-rebuild sources` to check source detection. Ask about an earlier conversation, then check **Settings → 回忆重建**. A retrieval hit, an injection and a successful reconstruction are separate counters. A raw fallback can increase the first two without increasing the third. Per-turn logs are off by default and can contain private text when enabled.
+
+### Memory Sea
+
+Open **Memory Sea** (记忆识海) from the sidebar to inspect the records behind recall. Start with raw records, then switch to consolidated memories after the first consolidation run. Search highlights matching entries. Select a node to see its connections. The panel can stay closed while you chat.
 
 [Compare all four views at 5, 80, 260 and 651 memories](https://raw.githubusercontent.com/linkpain/dsh-recall-rebuild/v0.1.42/docs/images/memory-sea-growth.png)
 
@@ -315,4 +464,4 @@ Restart DSH and open **Memory Sea** (记忆识海). Start with raw records, then
 
 Drag the timeline all the way left to start with an empty canvas. Replay follows the creation times of the loaded records. Pulses are visual effects, and spatial proximity alone does not indicate a semantic relationship. The screenshots use synthetic data.
 
-Run `/recall-rebuild sources` to check source detection. In a shared IM deployment, unassigned raw records may be visible in `auto` mode. Use separate stores and plugin data directories for users who require isolation.
+In a shared IM deployment, unassigned raw records may be visible in `auto` mode. Use separate stores and plugin data directories for users who require isolation.

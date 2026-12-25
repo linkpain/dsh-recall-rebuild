@@ -8,6 +8,12 @@
 
 （暂无）
 
+## [0.1.43] - 2026-12-25
+
+- 更新中英文 README，用同一段对话展示原始记忆、重建上下文和模型回复，补充检索、预取回退、睡眠巩固和联想扩散的说明。
+- 增加用运行统计和逐轮日志核对重建效果的步骤，保留记忆识海的四张视图截图和成长对比图。
+- 本次仅更新文档和版本信息，插件运行逻辑及配置默认值保持不变。
+
 ## [0.1.42] - 2026-12-24
 
 - 记忆识海的四种视图都从空白开始。时间轴最左端可回到零条记忆，自动回放会放慢开头的速度，方便观察最早几条记忆。
@@ -448,7 +454,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.42...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.43...HEAD
+[0.1.43]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/linkpain/dsh-recall-rebuild/tree/v0.1.40
