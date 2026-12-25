@@ -8,6 +8,10 @@
 
 （暂无）
 
+## [0.1.45] - 2026-12-25
+
+- 将项目许可证从 MIT 更换为 [MIT + No Capture License（MITNC-1.1）](https://github.com/linkpain/dsh-recall-rebuild/blob/v0.1.45/LICENSE)，同步更新 npm 包、DSH 插件清单和中英文说明。
+
 ## [0.1.44] - 2026-12-25
 
 - 修复连续追问时复用旧回答的问题。预取按问题、上下文和有序候选校验，取消候选重叠时的临时复用。
@@ -463,7 +467,8 @@
 
 - IM 用户级命名空间隔离(跨 QQ/微信的同一人记忆共享)。
 
-[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.44...HEAD
+[Unreleased]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.45...HEAD
+[0.1.45]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/linkpain/dsh-recall-rebuild/compare/v0.1.41...v0.1.42

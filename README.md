@@ -3,11 +3,11 @@
 [![npm](https://img.shields.io/npm/v/dsh-recall-rebuild)](https://www.npmjs.com/package/dsh-recall-rebuild)
 [![CI](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml/badge.svg)](https://github.com/linkpain/dsh-recall-rebuild/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.16.0-339933)](https://nodejs.org/)
-[![MIT](https://img.shields.io/github/license/linkpain/dsh-recall-rebuild)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
+[![MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
 
 **DeepSeek Harness 的重建式回忆插件**，支持 18 种记忆源。当用户再次提起一件事，插件会从已有记忆库里找出相关片段，结合当下的问题，把散落在不同对话里的细节整理成一段回忆，交给对话模型参考。
 
-[安装](#安装) · [回忆重建](#回忆重建) · [睡眠巩固](#睡眠巩固与联想扩散) · [验证效果](#如何验证重建效果) · [记忆识海](#记忆识海) · [记忆源](#支持的记忆源) · [配置](#配置项) · [命令](#管理长期记忆) · [常见问题](#常见问题) · [English](#english-overview)
+[安装](#安装) · [回忆重建](#回忆重建) · [睡眠巩固](#睡眠巩固与联想扩散) · [验证效果](#如何验证重建效果) · [记忆识海](#记忆识海) · [记忆源](#支持的记忆源) · [配置](#配置项) · [命令](#管理长期记忆) · [常见问题](#常见问题) · [许可证](#许可证) · [English](#english-overview)
 
 ## 一次回忆是怎样发生的
 
@@ -442,7 +442,11 @@ node scripts/serve-sea-demo.mjs 8791 651
 
 `ui/` 使用浏览器原生 ES 模块和 Canvas 2D。修改 TypeScript 后需重新构建并提交 `dist/`，供直接从仓库安装的宿主加载。新增数据源时，在 `src/sources/registry.ts` 注册适配器并补充对应测试。
 
-[更新日志](https://github.com/linkpain/dsh-recall-rebuild/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/linkpain/dsh-recall-rebuild/issues) · [MIT 许可证](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)
+## 许可证
+
+本项目采用 [MIT + No Capture License（MITNC-1.1）](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE)。这是一份源码可用许可证。符合条款且未被第 2 条排除的用户可以商用、修改和再分发。再分发时须保留版权声明、完整许可证及相关标识。具体条件见随附的 LICENSE 文件。
+
+[更新日志](https://github.com/linkpain/dsh-recall-rebuild/blob/main/CHANGELOG.md) · [反馈问题](https://github.com/linkpain/dsh-recall-rebuild/issues) · [MITNC-1.1 上游项目](https://github.com/the-shop/mitnc/tree/v1.1)
 
 提交问题时请附上 DSH、Node.js 和插件版本、复现步骤及脱敏后的错误信息。请移除令牌、用户标识和私人记忆内容。
 
@@ -485,3 +489,7 @@ Open **Memory Sea** (记忆识海) from the sidebar to inspect the records behin
 Drag the timeline all the way left to start with an empty canvas. Replay follows the creation times of the loaded records. Pulses are visual effects, and spatial proximity alone does not indicate a semantic relationship. The screenshots use synthetic data.
 
 In a shared IM deployment, unassigned raw records may be visible in `auto` mode. Use separate stores and plugin data directories for users who require isolation.
+
+### License
+
+This project uses the [MIT + No Capture License (MITNC-1.1)](https://github.com/linkpain/dsh-recall-rebuild/blob/main/LICENSE). This source-available license permits commercial use, modification and redistribution subject to its terms, including the exclusions in Section 2. Keep the copyright notice, complete license and required identifiers when redistributing the work.
